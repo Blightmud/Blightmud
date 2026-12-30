@@ -368,9 +368,10 @@ fn calculate_column_widths(table: &CurrentTable) -> Option<Vec<usize>> {
     let mut widths = vec![0; first_row.cells.len()];
     let rows = table.head.iter().chain(table.rows.as_slice());
     for row in rows {
-        let current = row.cells.iter().map(|cell| {
-            cell.fragments.iter().fold(0, |acc, x| acc + x.len())
-        });
+        let current = row
+            .cells
+            .iter()
+            .map(|cell| cell.fragments.iter().fold(0, |acc, x| acc + x.len()));
         widths = zip(widths, current).map(|(a, b)| max(a, b)).collect();
     }
     Some(widths)

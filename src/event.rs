@@ -33,21 +33,35 @@ pub enum QuitMethod {
 #[derive(Debug, PartialEq, Clone)]
 pub enum TabCommand {
     /// Create a new named tab with the supplied label / gag-main settings.
-    Create { name: String, opts: TabOpts },
+    Create {
+        name: String,
+        opts: TabOpts,
+    },
     /// Switch the active tab. Triggers a swap of the screen's History.
-    Switch { name: String },
+    Switch {
+        name: String,
+    },
     /// Append a regex-string filter to a tab. Lines that match this regex
     /// (against the line's clean / ANSI-stripped form) are routed into the
     /// tab in addition to main.
-    AddFilter { name: String, pattern: String },
+    AddFilter {
+        name: String,
+        pattern: String,
+    },
     /// Append a regex-string *exclude* to a tab. Any candidate line that
     /// matches this regex is NOT routed to the tab, even when one of its
     /// `AddFilter` patterns also matches. Used as a blocklist hole inside
     /// a broad include rule (e.g. include `^\w+ says\b` but exclude
     /// `^(He|She|Smuggler) says\b`).
-    AddExclude { name: String, pattern: String },
+    AddExclude {
+        name: String,
+        pattern: String,
+    },
     /// Update a tab's display label (for the tab indicator row).
-    SetLabel { name: String, label: String },
+    SetLabel {
+        name: String,
+        label: String,
+    },
     /// Update a tab's display-only keyboard-shortcut hint (e.g. `Some("F2")`
     /// shows the tab as `[F2 - chat]` in the indicator). `None` clears it.
     /// Does NOT bind the key — use `blight.bind` for the actual binding.
@@ -61,11 +75,16 @@ pub enum TabCommand {
     },
     /// Send a line directly into a specific tab, bypassing the filter
     /// machinery. Used by `blight.output_to(name, ...)`.
-    OutputTo { name: String, line: Line },
+    OutputTo {
+        name: String,
+        line: Line,
+    },
     /// Remove a tab. `main` cannot be removed. Removing the active tab
     /// switches back to `main` first, then drops it (its scrollback is
     /// discarded). Used by `blight.remove_tab(name)`.
-    Remove { name: String },
+    Remove {
+        name: String,
+    },
 }
 
 #[derive(Debug, PartialEq, Clone)]

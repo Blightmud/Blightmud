@@ -379,6 +379,7 @@ For more info: https://github.com/LiquidityC/Blightmud/issues/173"#;
             }
             Event::MudOutput(_)
             | Event::Output(_)
+            | Event::LuaOutput(_)
             | Event::Prompt(_)
             | Event::Error(_)
             | Event::Info(_)
@@ -399,7 +400,7 @@ For more info: https://github.com/LiquidityC/Blightmud/issues/173"#;
                 }
                 if let Some(ref mut p) = player {
                     if let Err(err) = audio::handle_audio_event(event, p) {
-                        screen.print_error(&err.to_string())
+                        event_handler.show_error(&err.to_string(), &mut screen);
                     }
                 }
             }
@@ -473,25 +474,19 @@ For more info: https://github.com/LiquidityC/Blightmud/issues/173"#;
             Event::ProtoDisabled(proto) => {
                 if let Ok(mut lua) = session.lua_script.lock() {
                     lua.proto_disabled(proto);
-                    lua.get_output_lines().iter().for_each(|l| {
-                        screen.print_output(l);
-                    });
+                    event_handler.print_lua_output(&lua.get_output_lines(), &mut screen);
                 }
             }
             Event::ProtoEnabled(proto) => {
                 if let Ok(mut lua) = session.lua_script.lock() {
                     lua.proto_enabled(proto);
-                    lua.get_output_lines().iter().for_each(|l| {
-                        screen.print_output(l);
-                    });
+                    event_handler.print_lua_output(&lua.get_output_lines(), &mut screen);
                 }
             }
             Event::ProtoSubnegRecv(proto, data) => {
                 if let Ok(mut script) = session.lua_script.lock() {
                     script.proto_subneg(proto, &data);
-                    script.get_output_lines().iter().for_each(|l| {
-                        screen.print_output(l);
-                    });
+                    event_handler.print_lua_output(&script.get_output_lines(), &mut screen);
                 }
             }
             Event::ProtoSubnegSend(proto, data) => {
@@ -524,23 +519,19 @@ For more info: https://github.com/LiquidityC/Blightmud/issues/173"#;
                 info!("Loading script: {}", path);
                 let mut lua = session.lua_script.lock().unwrap();
                 if let Err(err) = lua.load_script(&path) {
-                    screen.print_error(&format!("Failed to load file: {err}"));
+                    event_handler.show_error(&format!("Failed to load file: {err}"), &mut screen);
                 } else {
                     screen.print_info(&format!("Loaded script: {path}"));
-                    lua.get_output_lines().iter().for_each(|l| {
-                        screen.print_output(l);
-                    });
+                    event_handler.print_lua_output(&lua.get_output_lines(), &mut screen);
                 }
             }
             Event::EvalScript(script) => {
                 let mut lua = session.lua_script.lock().unwrap();
                 if let Err(err) = lua.eval(&script) {
-                    screen.print_error(&format!("Script eval failed: {err}"));
+                    event_handler.show_error(&format!("Script eval failed: {err}"), &mut screen);
                 } else {
                     screen.print_info("Evaluated script");
-                    lua.get_output_lines().iter().for_each(|l| {
-                        screen.print_output(l);
-                    });
+                    event_handler.print_lua_output(&lua.get_output_lines(), &mut screen);
                 }
             }
             Event::LuaError(error) => {
@@ -555,9 +546,7 @@ For more info: https://github.com/LiquidityC/Blightmud/issues/173"#;
                 info!("Clearing scripts");
                 if let Ok(mut script) = session.lua_script.lock() {
                     script.on_reset();
-                    script.get_output_lines().iter().for_each(|l| {
-                        screen.print_output(l);
-                    });
+                    event_handler.print_lua_output(&script.get_output_lines(), &mut screen);
                     screen.print_info("Clearing scripts...");
                     script.reset((screen.width(), screen.height()))?;
                     screen.print_info("Done");
@@ -575,17 +564,13 @@ For more info: https://github.com/LiquidityC/Blightmud/issues/173"#;
             Event::TimedEvent(id) => {
                 if let Ok(mut script) = session.lua_script.lock() {
                     script.run_timed_function(id);
-                    script.get_output_lines().iter().for_each(|l| {
-                        screen.print_output(l);
-                    });
+                    event_handler.print_lua_output(&script.get_output_lines(), &mut screen);
                 }
             }
             Event::TimerTick(millis) => {
                 if let Ok(mut script) = session.lua_script.lock() {
                     script.tick(millis);
-                    script.get_output_lines().iter().for_each(|l| {
-                        screen.print_output(l);
-                    });
+                    event_handler.print_lua_output(&script.get_output_lines(), &mut screen);
                 }
             }
             Event::DropTimedEvent(id) => {
@@ -603,15 +588,14 @@ For more info: https://github.com/LiquidityC/Blightmud/issues/173"#;
                         .as_path()
                         .as_ref(),
                 ) {
-                    screen.print_error(&format!("Failed to monitor `{path}`: {err}"));
+                    event_handler
+                        .show_error(&format!("Failed to monitor `{path}`: {err}"), &mut screen);
                 }
             }
             Event::FSEvent(e) => {
                 if let Ok(script) = session.lua_script.lock() {
                     script.handle_fs_event(e)?;
-                    script.get_output_lines().iter().for_each(|l| {
-                        screen.print_output(l);
-                    });
+                    event_handler.print_lua_output(&script.get_output_lines(), &mut screen);
                 }
             }
             Event::Redraw => {
@@ -650,9 +634,7 @@ For more info: https://github.com/LiquidityC/Blightmud/issues/173"#;
     }
     if let Ok(lua) = session.lua_script.lock() {
         lua.on_quit();
-        lua.get_output_lines().iter().for_each(|l| {
-            screen.print_output(l);
-        });
+        event_handler.print_lua_output(&lua.get_output_lines(), &mut screen);
         screen.flush();
     }
     screen.reset()?;

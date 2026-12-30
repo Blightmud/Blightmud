@@ -29,6 +29,26 @@ pub struct ReaderScreen {
 }
 
 impl ReaderScreen {
+    fn error_line(error: &str) -> String {
+        format!("ERROR: {error}")
+    }
+
+    fn for_each_output_segment(line: &Line, width: u16, mut emit: impl FnMut(&str)) -> usize {
+        let Some(raw) = line.print_line() else {
+            return 0;
+        };
+        if !line.is_utf8() || raw.trim().is_empty() {
+            emit(raw);
+            return 1;
+        }
+        let segments = wrap_line(raw, width as usize, 0);
+        let count = segments.len();
+        for segment in segments {
+            emit(segment);
+        }
+        count
+    }
+
     pub fn new(screen: Box<dyn Write>, history: History) -> Result<Self> {
         let (width, height) = termion::terminal_size()?;
         let output_line = height - 1;
@@ -181,7 +201,11 @@ impl UserInterface for ReaderScreen {
     }
 
     fn print_error(&mut self, output: &str) {
-        self.print_line(&Line::from(format!("ERROR: {output}")));
+        self.print_line(&Line::from(Self::error_line(output)));
+    }
+
+    fn store_error(&self, error: &str, history: &mut super::History) {
+        history.append_str(&Self::error_line(error));
     }
 
     fn print_info(&mut self, output: &str) {
@@ -198,23 +222,21 @@ impl UserInterface for ReaderScreen {
                 self.history.remove_last_if_prefix(print_line);
             }
         }
-        if let Some(print_line) = line.print_line() {
-            if !line.is_utf8() || print_line.trim().is_empty() {
-                self.print(print_line, !line.flags.separate_receives);
-            } else {
-                let mut new_line = !line.flags.separate_receives;
-                let mut count = 0;
-                let cur_line = self.history.len();
-                for l in wrap_line(print_line, self.width as usize, 0) {
-                    self.print(l, new_line);
-                    new_line = true;
-                    count += 1;
-                }
-                if self.scroll_data.scroll_lock && count > self.output_line {
-                    self.scroll_to(cur_line).ok();
-                }
-            }
+        let mut new_line = !line.flags.separate_receives;
+        let cur_line = self.history.len();
+        let count = Self::for_each_output_segment(line, self.width, |segment| {
+            self.print(segment, new_line);
+            new_line = true;
+        });
+        if self.scroll_data.scroll_lock && count > usize::from(self.output_line) {
+            self.scroll_to(cur_line).ok();
         }
+    }
+
+    fn store_output(&self, line: &Line, history: &mut super::History) {
+        Self::for_each_output_segment(line, self.width, |segment| {
+            history.append_str(segment);
+        });
     }
 
     fn print_prompt(&mut self, prompt: &Line) {

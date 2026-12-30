@@ -7,7 +7,7 @@ use std::fmt;
 pub const MAIN_TAB: &str = "main";
 
 /// Per-tab configuration the user can supply at create time.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabOpts {
     /// Display label rendered on the tab indicator. Falls back to the tab
     /// name if `None`.
@@ -22,11 +22,25 @@ pub struct TabOpts {
     /// the `main` tab — they appear ONLY in this tab's scrollback. Default
     /// `false` (mirror).
     pub gag_main: bool,
+    /// Whether errors appear in this tab. Defaults to true.
+    pub show_errors: bool,
     /// Approximate scrollback capacity for this tab, in lines. `None` keeps
     /// the same depth as the `main` scrollback (~32k lines). A smaller value
     /// bounds the tab's peak memory — e.g. `Some(2000)` caps a busy tab to
     /// ~2k lines. Mapped to the history's drain length as `(lines / 32).max(1)`.
     pub history_lines: Option<usize>,
+}
+
+impl Default for TabOpts {
+    fn default() -> Self {
+        Self {
+            label: None,
+            shortcut: None,
+            gag_main: false,
+            show_errors: true,
+            history_lines: None,
+        }
+    }
 }
 
 /// Errors returned from [`TabSet`] mutation operations.
@@ -71,6 +85,7 @@ pub struct TabInfo {
     pub shortcut: Option<String>,
     pub unread: u32,
     pub active: bool,
+    pub show_errors: bool,
 }
 
 /// A single named tab.
@@ -88,6 +103,7 @@ pub struct Tab {
     /// Optional keyboard-shortcut hint shown in the tab indicator.
     pub shortcut: Option<String>,
     pub gag_main: bool,
+    pub show_errors: bool,
     pub filters: Vec<Regex>,
     /// Regex patterns that, when matched, veto routing into this tab even
     /// if a `filters` pattern also matches. Used to carve narrow holes in
@@ -115,6 +131,7 @@ impl Tab {
             label,
             shortcut: opts.shortcut,
             gag_main: opts.gag_main,
+            show_errors: opts.show_errors,
             filters: Vec::new(),
             excludes: Vec::new(),
             history: Some(History::for_tab(drain_length)),
@@ -130,6 +147,7 @@ impl Tab {
                 label: Some(MAIN_TAB.to_string()),
                 shortcut: None,
                 gag_main: false,
+                show_errors: true,
                 history_lines: None,
             },
         )
@@ -186,6 +204,7 @@ mod tests {
                 label: Some("Chat".into()),
                 shortcut: Some("F2".into()),
                 gag_main: true,
+                show_errors: true,
                 history_lines: None,
             },
         );

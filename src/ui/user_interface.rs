@@ -37,11 +37,24 @@ impl error::Error for TerminalSizeError {
 pub trait UserInterface {
     fn setup(&mut self) -> Result<()>;
     fn print_error(&mut self, output: &str);
+    fn store_error(&self, error: &str, history: &mut History) {
+        history.append_str(&format!("[!!] {error}"));
+    }
     fn print_info(&mut self, output: &str);
     fn print_output(&mut self, line: &Line);
+    /// Add output to a tab's history without drawing it.
+    fn store_output(&self, line: &Line, history: &mut History) {
+        history.append_line(line.clone());
+    }
     fn print_prompt(&mut self, prompt: &Line);
     fn print_prompt_input(&mut self, input: &str, pos: usize);
     fn print_send(&mut self, send: &Line);
+    /// Add an echo to a tab's history without speaking it or scrolling.
+    fn store_send(&self, send: &Line, history: &mut History) {
+        if let Some(line) = send.print_line() {
+            history.append_str(line);
+        }
+    }
     fn reset(&mut self) -> Result<()>;
     fn reset_scroll(&mut self) -> Result<()>;
     /// Clears the output area (scroll region) without affecting the rest of the UI.

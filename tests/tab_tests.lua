@@ -11,7 +11,8 @@ end)
 
 -- ---- Tab creation + configuration -------------------------------------
 blight.create_tab("chat", { label = "Chat", shortcut = "F2" })
-blight.create_tab("combat", { gag_main = true, history_lines = 2000 })
+blight.create_tab("combat", { gag_main = true, history_lines = 2000, show_errors = false })
+blight.set_tab_show_errors("main", false)
 blight.add_tab_filter("chat", "tells you")
 blight.add_tab_exclude_filter("chat", "^He ")
 blight.set_tab_label("combat", "Combat")
@@ -48,17 +49,19 @@ timer.add(1, 1, function ()
     local tabs = blight.tabs()
     assert(#tabs >= 3, "expected at least main + chat + combat")
 
-    local chat
+    local by_name = {}
     for _, t in ipairs(tabs) do
-        if t.name == "chat" then chat = t end
+        by_name[t.name] = t
     end
+    local chat = by_name.chat
     assert(chat ~= nil, "chat tab should exist")
     assert(chat.label == "Chat", "chat label comes from create opts")
     assert(chat.shortcut == "F2", "chat shortcut comes from create opts")
+    assert(chat.show_errors == true, "tabs show errors by default")
+    assert(by_name.combat.show_errors == false, "create_tab can hide errors")
+    assert(by_name.main.show_errors == false, "set_tab_show_errors can hide main errors")
 
-    for _, t in ipairs(tabs) do
-        assert(t.name ~= "scratch", "removed tab must not reappear")
-    end
+    assert(by_name.scratch == nil, "removed tab must not reappear")
 
     assert(#blight.active_tab() > 0, "active_tab returns a name")
 

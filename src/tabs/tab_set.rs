@@ -129,6 +129,22 @@ impl TabSet {
         &self.tabs[self.active].name
     }
 
+    pub fn active_shows_errors(&self) -> bool {
+        self.tabs[self.active].show_errors
+    }
+
+    pub fn main_shows_errors(&self) -> bool {
+        self.tabs[0].show_errors
+    }
+
+    pub fn set_show_errors(&mut self, name: &str, show_errors: bool) -> Result<(), TabError> {
+        let idx = self
+            .idx_of(name)
+            .ok_or_else(|| TabError::Missing(name.to_string()))?;
+        self.tabs[idx].show_errors = show_errors;
+        Ok(())
+    }
+
     pub fn list(&self) -> Vec<TabInfo> {
         self.tabs
             .iter()
@@ -139,6 +155,7 @@ impl TabSet {
                 shortcut: t.shortcut.clone(),
                 unread: t.unread,
                 active: i == self.active,
+                show_errors: t.show_errors,
             })
             .collect()
     }
@@ -207,6 +224,24 @@ impl TabSet {
             render_to_screen,
             indicator_dirty,
         }
+    }
+
+    /// Add to main's scrollback and update its unread count.
+    /// Returns `false` when main is active because the screen owns its history.
+    pub(crate) fn write_to_inactive_main(
+        &mut self,
+        count: u32,
+        write: impl FnOnce(&mut History),
+    ) -> bool {
+        if self.active == 0 {
+            return false;
+        }
+        let main = &mut self.tabs[0];
+        if let Some(history) = main.history.as_mut() {
+            write(history);
+            main.unread = main.unread.saturating_add(count);
+        }
+        true
     }
 
     /// Append a line to a specific tab regardless of filters. Used by the
@@ -326,6 +361,34 @@ mod tests {
         assert_eq!(info.len(), 1);
         assert_eq!(info[0].name, MAIN_TAB);
         assert!(info[0].active);
+    }
+
+    #[test]
+    fn error_visibility_is_configurable_per_tab() {
+        let mut ts = fresh();
+        assert!(ts.main_shows_errors());
+        assert!(ts.active_shows_errors());
+        ts.create(
+            "quiet",
+            TabOpts {
+                show_errors: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!ts.list()[1].show_errors);
+        ts.take_for_switch("quiet").unwrap().unwrap();
+        ts.complete_switch(History::for_tab(1)).unwrap();
+        assert!(!ts.active_shows_errors());
+        assert!(ts.main_shows_errors());
+        ts.set_show_errors("quiet", true).unwrap();
+        ts.set_show_errors(MAIN_TAB, false).unwrap();
+        assert!(ts.active_shows_errors());
+        assert!(!ts.main_shows_errors());
+        assert!(matches!(
+            ts.set_show_errors("missing", false),
+            Err(TabError::Missing(_))
+        ));
     }
 
     #[test]

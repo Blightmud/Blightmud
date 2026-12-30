@@ -85,6 +85,10 @@ impl UserInterface for UiWrapper {
         self.screen.print_error(output);
     }
 
+    fn store_error(&self, error: &str, history: &mut History) {
+        self.screen.store_error(error, history);
+    }
+
     fn print_info(&mut self, output: &str) {
         self.tts_ctrl.lock().unwrap().speak_info(output);
         self.screen.print_info(output);
@@ -93,6 +97,10 @@ impl UserInterface for UiWrapper {
     fn print_output(&mut self, line: &crate::model::Line) {
         self.tts_ctrl.lock().unwrap().speak_line(line);
         self.screen.print_output(line);
+    }
+
+    fn store_output(&self, line: &crate::model::Line, history: &mut History) {
+        self.screen.store_output(line, history);
     }
 
     fn print_prompt(&mut self, prompt: &crate::model::Line) {
@@ -109,6 +117,10 @@ impl UserInterface for UiWrapper {
             self.tts_ctrl.lock().unwrap().speak_input(line);
         }
         self.screen.print_send(send);
+    }
+
+    fn store_send(&self, send: &crate::model::Line, history: &mut History) {
+        self.screen.store_send(send, history);
     }
 
     fn reset(&mut self) -> Result<()> {

@@ -149,9 +149,12 @@ impl TTSController {
         }
     }
 
-    pub fn speak_input(&self, line: &str) {
+    /// Announce input, keeping continuation rows queued so each can be heard.
+    pub fn speak_input(&self, line: &str, interrupt: bool) {
         if self.enabled {
-            self.flush();
+            if interrupt {
+                self.flush();
+            }
             let input = line.trim();
             let speak = if !input.is_empty() {
                 format!("input: {input}")

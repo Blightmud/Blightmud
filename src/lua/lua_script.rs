@@ -58,6 +58,7 @@ impl UserData for ConnectionInfo {
 pub struct LuaScriptBuilder {
     writer: Sender<Event>,
     dimensions: (u16, u16),
+    input_height: u16,
     reader_mode: bool,
     tts_enabled: bool,
     /// Optional reference to the session's TabSet — used by Blight Lua
@@ -71,6 +72,7 @@ impl LuaScriptBuilder {
         Self {
             writer,
             dimensions: (0, 0),
+            input_height: crate::ui::INPUT_HEIGHT_MIN,
             reader_mode: false,
             tts_enabled: false,
             tab_set: None,
@@ -193,6 +195,7 @@ fn create_default_lua_state(builder: LuaScriptBuilder, store: Option<Store>) -> 
         state.set_named_registry_value(PROMPT_CURSOR_INDEX, 0)?;
         state.set_named_registry_value(PROMPT_INPUT_LISTENER_TABLE, state.create_table()?)?;
         state.set_named_registry_value(STATUS_AREA_HEIGHT, 1)?;
+        state.set_named_registry_value(INPUT_HEIGHT, builder.input_height)?;
 
         globals.set("blight", blight)?;
         globals.set("core", Core::new(writer.clone()))?;
@@ -271,7 +274,7 @@ impl LuaScript {
         });
     }
 
-    pub fn reset(&mut self, dimensions: (u16, u16)) -> Result<()> {
+    pub fn reset(&mut self, dimensions: (u16, u16), input_height: u16) -> Result<()> {
         let store = self.state.globals().get(Store::LUA_GLOBAL_NAME)?;
         // Pull the existing tab_set ref out of the live Blight userdata so
         // the new Lua state keeps the same introspection target after reset.
@@ -284,6 +287,7 @@ impl LuaScript {
         let builder = LuaScriptBuilder {
             writer: self.writer.clone(),
             dimensions,
+            input_height,
             tts_enabled: self.tts_enabled,
             reader_mode: self.reader_mode,
             tab_set,
@@ -545,6 +549,20 @@ impl LuaScript {
         });
     }
 
+    /// Publish the input area height the screen actually granted.
+    ///
+    /// This is deliberately written from the screen rather than from
+    /// `blight.input_height(n)`, because the two differ: the layout clamps the
+    /// request on a short terminal, and reader mode ignores it entirely. NAWS
+    /// reports this number to the MUD, so an echo of the request would give
+    /// the server a wrong window height.
+    pub fn set_input_height(&mut self, height: u16) {
+        self.exec_lua(&mut || -> LuaResult<()> {
+            self.state.set_named_registry_value(INPUT_HEIGHT, height)?;
+            Ok(())
+        });
+    }
+
     pub fn set_reader_mode(&mut self, reader_mode: bool) {
         self.reader_mode = reader_mode;
         self.exec_lua(&mut || -> LuaResult<()> {
@@ -705,6 +723,25 @@ mod lua_script_tests {
             }
         }
         (lua, reader)
+    }
+
+    #[test]
+    fn naws_uses_granted_input_height_after_reset_and_resize() {
+        let (mut lua, reader) = get_lua();
+        lua.reset((100, 100), 4).unwrap();
+        lua.proto_enabled(31);
+        assert!(
+            reader
+                .try_iter()
+                .any(|event| event
+                    == Event::ProtoSubnegSend(31, Bytes::from_static(&[0, 100, 0, 94])))
+        );
+
+        lua.set_input_height(6);
+        lua.set_dimensions((90, 50));
+        assert!(reader
+            .try_iter()
+            .any(|event| event == Event::ProtoSubnegSend(31, Bytes::from_static(&[0, 90, 0, 42]))));
     }
 
     #[test]
@@ -1243,7 +1280,7 @@ mod lua_script_tests {
                 .unwrap(),
             12
         );
-        lua.reset((100, 100)).unwrap();
+        lua.reset((100, 100), 1).unwrap();
         lua.state.load(lua_code).exec().unwrap();
         lua.on_connect(ConnectionInfo {
             host: "server".to_string(),
@@ -1332,7 +1369,7 @@ mod lua_script_tests {
                 Line::from("disconnected3"),
             ]
         );
-        lua.reset((100, 100)).unwrap();
+        lua.reset((100, 100), 1).unwrap();
         lua.state.load(lua_code).exec().unwrap();
         lua.on_disconnect();
         assert_eq!(

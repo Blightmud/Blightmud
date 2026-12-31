@@ -1457,7 +1457,11 @@ mod screen_test {
         assert!(out.contains("r2") && out.contains("r3"));
         assert!(!out.contains("r0") && !out.contains("r1"));
         assert_eq!(screen.cursor_prompt_row, 1);
-        assert_eq!(out.matches(&termion::clear::CurrentLine.to_string()).count(), 2);
+        assert_eq!(
+            out.matches(&termion::clear::CurrentLine.to_string())
+                .count(),
+            2
+        );
     }
 
     #[test]

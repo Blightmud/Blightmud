@@ -904,13 +904,7 @@ mod command_test {
         let mut script = buffer.script.clone();
         push_string(&mut buffer, "first\nsecond");
 
-        super::parse_key_event(
-            Key::Char('\n'),
-            &mut buffer,
-            &writer,
-            &mut tts,
-            &mut script,
-        );
+        super::parse_key_event(Key::Char('\n'), &mut buffer, &writer, &mut tts, &mut script);
 
         for (expected, interrupt) in [("first", true), ("second", false)] {
             let Event::ServerInput(line) = reader.try_recv().unwrap() else {

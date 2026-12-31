@@ -730,9 +730,12 @@ mod lua_script_tests {
         let (mut lua, reader) = get_lua();
         lua.reset((100, 100), 4).unwrap();
         lua.proto_enabled(31);
-        assert!(reader
-            .try_iter()
-            .any(|event| event == Event::ProtoSubnegSend(31, Bytes::from_static(&[0, 100, 0, 94]))));
+        assert!(
+            reader
+                .try_iter()
+                .any(|event| event
+                    == Event::ProtoSubnegSend(31, Bytes::from_static(&[0, 100, 0, 94])))
+        );
 
         lua.set_input_height(6);
         lua.set_dimensions((90, 50));

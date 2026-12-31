@@ -5,9 +5,12 @@ scrollable output buffers and bind keys to switch between them — typically
 to give a "chat-only" or "combat-only" view while still keeping the full
 unfiltered scrollback on the implicit `main` tab.
 
-The `main` tab always exists. Calls to `blight.output(...)` (and unfiltered
-MUD output) always land in `main`. Filters route a copy of matching lines
-into other tabs you create.
+The `main` tab always exists. Calls to `blight.output(...)` and command
+echoes go to `main`, even while you're viewing another tab. A secondary
+tab can also show command echoes while it is active. MUD output
+goes to `main` and any tabs with matching filters. If a matching tab has
+`gag_main = true`, the line stays out of `main`. Use
+`blight.output_to(name, ...)` to send output directly to a tab.
 
 ##
 
@@ -25,6 +28,10 @@ Create a new named tab.
                             will appear ONLY in this tab — they're
                             suppressed from `main`. Default `false`
                             (mirror).
+    - `show_errors` (bool) Show errors while this tab is active. Defaults to
+                            `true`.
+    - `show_commands` (bool) Also show command echoes while this tab is
+                            active. Defaults to `false`.
     - `history_lines` (number) Approximate scrollback capacity for this tab,
                             in lines. Omit to keep the same depth as `main`
                             (~32k lines). A smaller value bounds the tab's
@@ -37,6 +44,7 @@ Create a new named tab.
 blight.create_tab("chat",   { label = "chat",   shortcut = "F2" })
 blight.create_tab("spam",   { gag_main = true,  history_lines = 2000 })
 blight.create_tab("combat", { label = "combat", shortcut = "F3" })
+blight.create_tab("quiet",  { show_errors = false })
 ```
 
 ##
@@ -116,6 +124,39 @@ Update the display label for a tab. Useful for live indicators like
 
 ##
 
+***blight.set_tab_show_errors(name, show_errors)***
+Choose whether a tab shows errors. This also works for `main`. By default,
+`main` keeps a copy of each error, even while another tab is active. An
+active secondary tab also shows the error when its setting is enabled.
+Other inactive tabs do not receive it.
+
+```lua
+blight.set_tab_show_errors("chat", false)
+blight.set_tab_show_errors("chat", true)  -- show errors again
+```
+
+To change an existing tab from the input prompt:
+
+```
+/lua blight.set_tab_show_errors("chat", false)
+```
+
+##
+
+***blight.set_tab_show_commands(name, show_commands)***
+Choose whether a secondary tab shows command echoes while it is active.
+This setting applies to commands typed at the prompt and calls to
+`mud.send(...)`. Gagged commands stay hidden, as do all commands when
+input echo is off. The `main` tab always receives visible command echoes.
+Trying to disable them there reports an error.
+
+```lua
+blight.create_tab("combat", { show_commands = true })
+blight.set_tab_show_commands("chat", true)
+```
+
+##
+
 ***blight.set_tab_shortcut(name, shortcut?)***
 Set or clear the keyboard-shortcut hint shown alongside the label in
 the tab indicator.
@@ -152,9 +193,9 @@ blight.output_to("combat", "BOSS DOWN: " .. mob_name)
 
 ***blight.tabs()***
 Return a snapshot of all tabs as an array of tables:
-`{ {name, label, unread, active}, ... }`. Useful for rendering a custom
-indicator inside a script-managed status line, or for debugging at the
-in-game `:lua` prompt.
+`{ {name, label, shortcut, unread, active, show_errors, show_commands}, ... }`.
+Useful for rendering a custom indicator inside a script-managed status
+line, or for debugging at the in-game `/lua` prompt.
 
 ```lua
 for _, t in ipairs(blight.tabs()) do
@@ -253,8 +294,6 @@ the indicator is hidden automatically — layout matches stock Blightmud.
 - **Per-tab scroll position** is preserved across switches.
 - **Unread counters** track how many lines have arrived in each non-active
   tab since you last viewed it. Switching to a tab clears its counter.
-- **Scripts using only `blight.output(...)`** continue to work unchanged —
-  their output goes to `main`, just like before tabs existed.
 
 ## Routing from triggers
 

@@ -741,6 +741,8 @@ mod tests {
                 active: true,
                 unread: 0,
                 shortcut: None,
+                show_errors: true,
+                show_commands: true,
             },
             TabInfo {
                 name: "chat".to_string(),
@@ -748,6 +750,8 @@ mod tests {
                 active: false,
                 unread: 3,
                 shortcut: None,
+                show_errors: true,
+                show_commands: false,
             },
         ];
         let out = render_to_string(&row, &ctx(60, None, &tags, &tabs));
@@ -775,6 +779,8 @@ mod tests {
                 active: true,
                 unread: 0,
                 shortcut: None,
+                show_errors: true,
+                show_commands: true,
             },
             TabInfo {
                 name: "chat".to_string(),
@@ -782,6 +788,8 @@ mod tests {
                 active: false,
                 unread: 0,
                 shortcut: None,
+                show_errors: true,
+                show_commands: false,
             },
         ];
         let mut c = ctx(50, Some(&connection), &tags, &tabs);
@@ -810,6 +818,8 @@ mod tests {
                 active: true,
                 unread: 0,
                 shortcut: None,
+                show_errors: true,
+                show_commands: true,
             },
             TabInfo {
                 name: "chat".to_string(),
@@ -817,6 +827,8 @@ mod tests {
                 active: false,
                 unread: 0,
                 shortcut: None,
+                show_errors: true,
+                show_commands: false,
             },
         ];
         let mut c = ctx(50, None, &tags, &tabs);
@@ -976,6 +988,8 @@ mod tests {
                 active: true,
                 unread: 0,
                 shortcut: None,
+                show_errors: true,
+                show_commands: true,
             },
             TabInfo {
                 name: "chat".to_string(),
@@ -983,6 +997,8 @@ mod tests {
                 active: false,
                 unread: 2,
                 shortcut: Some("F2".to_string()),
+                show_errors: true,
+                show_commands: false,
             },
         ];
         let context = ctx(60, None, &tags, &tabs);
@@ -1034,6 +1050,8 @@ mod tests {
             active: true,
             unread: 0,
             shortcut: None,
+            show_errors: true,
+            show_commands: true,
         }];
         // <2 tabs → format_tabs_segment returns ("", 0) → empty body → bar fill.
         let out = render_to_string(&row, &ctx(10, None, &tags, &tabs));

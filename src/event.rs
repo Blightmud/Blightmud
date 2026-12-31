@@ -6,7 +6,7 @@ use crate::{
     model::{Connection, Line, PromptMask, TagMask},
     net::{spawn_network_thread, WakingSender},
     session::Session,
-    tabs::{TabOpts, MAIN_TAB},
+    tabs::{TabOpts, TabSet, MAIN_TAB},
     tts::TTSEvent,
     ui::{TopRowOpts, TopRowSelector, UserInterface},
 };
@@ -33,21 +33,35 @@ pub enum QuitMethod {
 #[derive(Debug, PartialEq, Clone)]
 pub enum TabCommand {
     /// Create a new named tab with the supplied label / gag-main settings.
-    Create { name: String, opts: TabOpts },
+    Create {
+        name: String,
+        opts: TabOpts,
+    },
     /// Switch the active tab. Triggers a swap of the screen's History.
-    Switch { name: String },
+    Switch {
+        name: String,
+    },
     /// Append a regex-string filter to a tab. Lines that match this regex
     /// (against the line's clean / ANSI-stripped form) are routed into the
     /// tab in addition to main.
-    AddFilter { name: String, pattern: String },
+    AddFilter {
+        name: String,
+        pattern: String,
+    },
     /// Append a regex-string *exclude* to a tab. Any candidate line that
     /// matches this regex is NOT routed to the tab, even when one of its
     /// `AddFilter` patterns also matches. Used as a blocklist hole inside
     /// a broad include rule (e.g. include `^\w+ says\b` but exclude
     /// `^(He|She|Smuggler) says\b`).
-    AddExclude { name: String, pattern: String },
+    AddExclude {
+        name: String,
+        pattern: String,
+    },
     /// Update a tab's display label (for the tab indicator row).
-    SetLabel { name: String, label: String },
+    SetLabel {
+        name: String,
+        label: String,
+    },
     /// Update a tab's display-only keyboard-shortcut hint (e.g. `Some("F2")`
     /// shows the tab as `[F2 - chat]` in the indicator). `None` clears it.
     /// Does NOT bind the key — use `blight.bind` for the actual binding.
@@ -55,13 +69,26 @@ pub enum TabCommand {
         name: String,
         shortcut: Option<String>,
     },
+    SetShowErrors {
+        name: String,
+        show_errors: bool,
+    },
+    SetShowCommands {
+        name: String,
+        show_commands: bool,
+    },
     /// Send a line directly into a specific tab, bypassing the filter
     /// machinery. Used by `blight.output_to(name, ...)`.
-    OutputTo { name: String, line: Line },
+    OutputTo {
+        name: String,
+        line: Line,
+    },
     /// Remove a tab. `main` cannot be removed. Removing the active tab
     /// switches back to `main` first, then drops it (its scrollback is
     /// discarded). Used by `blight.remove_tab(name)`.
-    Remove { name: String },
+    Remove {
+        name: String,
+    },
 }
 
 #[derive(Debug, PartialEq, Clone)]
@@ -86,6 +113,8 @@ pub enum Event {
     EvalScript(String),
     MudOutput(Line),
     Output(Line),
+    /// Lua output queued by the input thread.
+    LuaOutput(Line),
     PlayMusic(String, SourceOptions),
     PlaySFX(String, SourceOptions),
     Prompt(Line),
@@ -215,6 +244,75 @@ impl EventHandler {
         }
     }
 
+    pub(crate) fn print_lua_output(&self, lines: &[Line], screen: &mut Box<dyn UserInterface>) {
+        if lines.is_empty() {
+            return;
+        }
+        let count = lines.len().try_into().unwrap_or(u32::MAX);
+        let stored = self.session.tab_set.lock().is_ok_and(|mut tab_set| {
+            tab_set.write_to_inactive_main(count, |history| {
+                for line in lines {
+                    screen.store_output(line, history);
+                }
+            })
+        });
+        if stored {
+            self.refresh_tab_indicator(screen);
+        } else {
+            for line in lines {
+                screen.print_output(line);
+            }
+        }
+    }
+
+    fn echo_send(&self, line: &Line, screen: &mut Box<dyn UserInterface>) {
+        let visible = line.print_line().is_some();
+        let (show_active, stored) = self
+            .with_tab_set(|tabs| {
+                let stored = visible
+                    && tabs.write_to_inactive_main(1, |history| {
+                        screen.store_send(line, history);
+                    });
+                let show_active =
+                    tabs.active_shows_commands() && (visible || tabs.active_name() == MAIN_TAB);
+                (show_active, stored)
+            })
+            .unwrap_or((true, false));
+        if show_active {
+            screen.print_send(line);
+        }
+        if stored {
+            self.refresh_tab_indicator(screen);
+        }
+    }
+
+    pub(crate) fn show_error(&self, message: &str, screen: &mut Box<dyn UserInterface>) {
+        let (show_active, stored) = self
+            .with_tab_set(|tabs| {
+                let stored = tabs.main_shows_errors()
+                    && tabs.write_to_inactive_main(1, |history| {
+                        screen.store_error(message, history);
+                    });
+                (tabs.active_shows_errors(), stored)
+            })
+            .unwrap_or((true, false));
+        if show_active {
+            screen.print_error(message);
+        }
+        if stored {
+            self.refresh_tab_indicator(screen);
+        }
+    }
+
+    // Release the lock before callers display a tab error.
+    fn with_tab_set<T>(&self, apply: impl FnOnce(&mut TabSet) -> T) -> Option<T> {
+        self.session
+            .tab_set
+            .lock()
+            .ok()
+            .map(|mut tabs| apply(&mut tabs))
+    }
+
     /// Push a fresh tabs snapshot to the screen indicator. Called after
     /// any TabCommand mutation (Create / Switch / SetLabel / OutputTo)
     /// that changes user-visible state.
@@ -236,7 +334,11 @@ impl EventHandler {
                 if let Some(transmit_writer) = transmit_writer {
                     let _ = transmit_writer.send(Some(data));
                 } else {
-                    screen.print_error("No active session. Use '/connect <host> <port>' to connect. '/help' for more commands.");
+                    self.show_error(
+                        "No active session. Use '/connect <host> <port>' to connect. \
+                         '/help' for more commands.",
+                        screen,
+                    );
                 }
                 Ok(())
             }
@@ -246,7 +348,7 @@ impl EventHandler {
                     output_buffer.input_sent();
                     script.on_mud_input(&mut line);
                     if self.session.echo_input.load(Ordering::Relaxed) {
-                        screen.print_send(&line);
+                        self.echo_send(&line, screen);
                     }
                     if let Ok(mut logger) = self.session.logger.lock() {
                         logger.log_line("> ", &line)?;
@@ -265,9 +367,7 @@ impl EventHandler {
                             }
                         }
                     }
-                    script.get_output_lines().iter().for_each(|l| {
-                        screen.print_output(l);
-                    });
+                    self.print_lua_output(&script.get_output_lines(), screen);
                 }
                 Ok(())
             }
@@ -317,12 +417,12 @@ impl EventHandler {
                             transmit_writer.replace(waking_sender);
                         }
                         Err(_) => {
-                            screen.print_error("Failed to initialize network connection");
+                            self.show_error("Failed to initialize network connection", screen);
                             return Ok(());
                         }
                     }
                 } else {
-                    screen.print_error("Failed to get connection stream");
+                    self.show_error("Failed to get connection stream", screen);
                     return Ok(());
                 }
 
@@ -338,18 +438,14 @@ impl EventHandler {
                         id,
                     };
                     script.on_connect(info);
-                    script.get_output_lines().iter().for_each(|l| {
-                        screen.print_output(l);
-                    });
+                    self.print_lua_output(&script.get_output_lines(), screen);
                 }
                 Ok(())
             }
             Event::ConnectionFailed => {
                 if let Ok(mut script) = self.session.lua_script.lock() {
                     script.on_connection_failed();
-                    script.get_output_lines().iter().for_each(|l| {
-                        screen.print_output(l);
-                    });
+                    self.print_lua_output(&script.get_output_lines(), screen);
                 }
                 Ok(())
             }
@@ -367,9 +463,7 @@ impl EventHandler {
                     }
                     if let Ok(mut script) = self.session.lua_script.lock() {
                         script.on_disconnect();
-                        script.get_output_lines().iter().for_each(|l| {
-                            screen.print_output(l);
-                        });
+                        self.print_lua_output(&script.get_output_lines(), screen);
                     }
                     transmit_writer.take();
                     screen.set_host("", 0)?;
@@ -388,7 +482,7 @@ impl EventHandler {
                         .main_writer
                         .send(Event::Connect(Connection::new(&host, port, tls, verify)))?;
                 } else {
-                    screen.print_error("Reconnect to what?");
+                    self.show_error("Reconnect to what?", screen);
                 }
                 Ok(())
             }
@@ -412,7 +506,9 @@ impl EventHandler {
 
     fn handle_logging(&self, event: Event) -> Result {
         match event {
-            Event::MudOutput(line) | Event::Output(line) => self.log_line("", &line),
+            Event::MudOutput(line) | Event::Output(line) | Event::LuaOutput(line) => {
+                self.log_line("", &line)
+            }
             Event::Error(line) => self.log_str("[!!] ", &line),
             Event::Info(line) => self.log_str("[**] ", &line),
             Event::Prompt(prompt) => {
@@ -436,9 +532,7 @@ impl EventHandler {
                     self.route_and_print(&line, screen);
                     let extra_lines = script.get_output_lines();
                     drop(script);
-                    extra_lines.iter().for_each(|l| {
-                        self.route_and_print(l, screen);
-                    });
+                    self.print_lua_output(&extra_lines, screen);
                 }
                 Ok(())
             }
@@ -446,12 +540,14 @@ impl EventHandler {
                 self.route_and_print(&line, screen);
                 Ok(())
             }
+            Event::LuaOutput(line) => {
+                self.print_lua_output(std::slice::from_ref(&line), screen);
+                Ok(())
+            }
             Event::Prompt(mut prompt) => {
                 if let Ok(script) = self.session.lua_script.lock() {
                     script.on_mud_output(&mut prompt);
-                    script.get_output_lines().iter().for_each(|l| {
-                        screen.print_output(l);
-                    });
+                    self.print_lua_output(&script.get_output_lines(), screen);
                 }
                 screen.print_prompt(&prompt);
                 Ok(())
@@ -494,7 +590,7 @@ impl EventHandler {
                 Ok(())
             }
             Event::Error(msg) => {
-                screen.print_error(&msg);
+                self.show_error(&msg, screen);
                 Ok(())
             }
             Event::Info(msg) => {
@@ -520,97 +616,103 @@ impl EventHandler {
     ) -> Result {
         match cmd {
             TabCommand::Create { name, opts } => {
-                if let Ok(mut tab_set) = self.session.tab_set.lock() {
-                    if let Err(err) = tab_set.create(&name, opts) {
-                        screen.print_error(&format!("create_tab({name}): {err}"));
-                        return Ok(());
-                    }
+                if let Some(Err(err)) = self.with_tab_set(|tabs| tabs.create(&name, opts)) {
+                    self.show_error(&format!("create_tab({name}): {err}"), screen);
+                    return Ok(());
                 }
                 self.refresh_tab_indicator(screen);
                 Ok(())
             }
             TabCommand::AddFilter { name, pattern } => {
-                if let Ok(mut tab_set) = self.session.tab_set.lock() {
-                    if let Err(err) = tab_set.add_filter(&name, &pattern) {
-                        screen.print_error(&format!("add_tab_filter({name}): {err}"));
-                    }
+                if let Some(Err(err)) = self.with_tab_set(|tabs| tabs.add_filter(&name, &pattern)) {
+                    self.show_error(&format!("add_tab_filter({name}): {err}"), screen);
                 }
-                // Visual state unchanged — no indicator refresh needed.
                 Ok(())
             }
             TabCommand::AddExclude { name, pattern } => {
-                if let Ok(mut tab_set) = self.session.tab_set.lock() {
-                    if let Err(err) = tab_set.add_exclude(&name, &pattern) {
-                        screen.print_error(&format!("add_tab_exclude_filter({name}): {err}"));
-                    }
+                if let Some(Err(err)) = self.with_tab_set(|tabs| tabs.add_exclude(&name, &pattern))
+                {
+                    self.show_error(&format!("add_tab_exclude_filter({name}): {err}"), screen);
                 }
-                // Visual state unchanged — no indicator refresh needed.
                 Ok(())
             }
             TabCommand::SetLabel { name, label } => {
-                if let Ok(mut tab_set) = self.session.tab_set.lock() {
-                    if let Err(err) = tab_set.set_label(&name, &label) {
-                        screen.print_error(&format!("set_tab_label({name}): {err}"));
-                        return Ok(());
-                    }
+                if let Some(Err(err)) = self.with_tab_set(|tabs| tabs.set_label(&name, &label)) {
+                    self.show_error(&format!("set_tab_label({name}): {err}"), screen);
+                    return Ok(());
                 }
                 self.refresh_tab_indicator(screen);
                 Ok(())
             }
             TabCommand::SetShortcut { name, shortcut } => {
-                if let Ok(mut tab_set) = self.session.tab_set.lock() {
-                    if let Err(err) = tab_set.set_shortcut(&name, shortcut) {
-                        screen.print_error(&format!("set_tab_shortcut({name}): {err}"));
-                        return Ok(());
-                    }
+                if let Some(Err(err)) = self.with_tab_set(|tabs| tabs.set_shortcut(&name, shortcut))
+                {
+                    self.show_error(&format!("set_tab_shortcut({name}): {err}"), screen);
+                    return Ok(());
                 }
                 self.refresh_tab_indicator(screen);
                 Ok(())
             }
+            TabCommand::SetShowErrors { name, show_errors } => {
+                if let Some(Err(err)) =
+                    self.with_tab_set(|tabs| tabs.set_show_errors(&name, show_errors))
+                {
+                    self.show_error(&format!("set_tab_show_errors({name}): {err}"), screen);
+                }
+                Ok(())
+            }
+            TabCommand::SetShowCommands {
+                name,
+                show_commands,
+            } => {
+                if let Some(Err(err)) =
+                    self.with_tab_set(|tabs| tabs.set_show_commands(&name, show_commands))
+                {
+                    self.show_error(&format!("set_tab_show_commands({name}): {err}"), screen);
+                }
+                Ok(())
+            }
             TabCommand::Switch { name } => {
                 // Two-phase swap: take destination, hand to screen, return old.
-                let dest_history = match self.session.tab_set.lock() {
-                    Ok(mut tab_set) => match tab_set.take_for_switch(&name) {
-                        Ok(Some(h)) => h,
-                        Ok(None) => return Ok(()), // no-op: already active
-                        Err(err) => {
-                            screen.print_error(&format!("switch_tab({name}): {err}"));
-                            return Ok(());
-                        }
-                    },
-                    Err(_) => return Ok(()),
+                let dest_history = match self.with_tab_set(|tabs| tabs.take_for_switch(&name)) {
+                    Some(Ok(Some(history))) => history,
+                    Some(Err(err)) => {
+                        self.show_error(&format!("switch_tab({name}): {err}"), screen);
+                        return Ok(());
+                    }
+                    _ => return Ok(()),
                 };
                 let old_history = match screen.swap_history(dest_history) {
                     Ok(h) => h,
                     Err(err) => {
-                        screen.print_error(&format!("switch_tab({name}): swap failed: {err}"));
+                        self.show_error(&format!("switch_tab({name}): swap failed: {err}"), screen);
                         return Ok(());
                     }
                 };
-                if let Ok(mut tab_set) = self.session.tab_set.lock() {
-                    if let Err(err) = tab_set.complete_switch(old_history) {
-                        screen.print_error(&format!("switch_tab({name}): complete failed: {err}"));
-                        return Ok(());
-                    }
+                if let Some(Err(err)) = self.with_tab_set(|tabs| tabs.complete_switch(old_history))
+                {
+                    self.show_error(
+                        &format!("switch_tab({name}): complete failed: {err}"),
+                        screen,
+                    );
+                    return Ok(());
                 }
                 self.refresh_tab_indicator(screen);
                 Ok(())
             }
             TabCommand::OutputTo { name, line } => {
-                let (render_to_screen, indicator_dirty) = match self.session.tab_set.lock() {
-                    Ok(mut tab_set) => match tab_set.output_to(&name, &line) {
-                        Ok(active) => (active, !active),
-                        Err(err) => {
-                            screen.print_error(&format!("output_to({name}): {err}"));
-                            return Ok(());
-                        }
-                    },
-                    Err(_) => return Ok(()),
+                let target = self.with_tab_set(|tabs| tabs.output_to(&name, &line));
+                let render_to_screen = match target {
+                    Some(Ok(active)) => active,
+                    Some(Err(err)) => {
+                        self.show_error(&format!("output_to({name}): {err}"), screen);
+                        return Ok(());
+                    }
+                    None => return Ok(()),
                 };
                 if render_to_screen {
                     screen.print_output(&line);
-                }
-                if indicator_dirty {
+                } else {
                     self.refresh_tab_indicator(screen);
                 }
                 Ok(())
@@ -624,39 +726,37 @@ impl EventHandler {
                     Err(_) => return Ok(()),
                 };
                 if is_active {
-                    let dest_history = match self.session.tab_set.lock() {
-                        Ok(mut tab_set) => match tab_set.take_for_switch(MAIN_TAB) {
-                            Ok(history) => history,
-                            Err(err) => {
-                                screen.print_error(&format!("remove_tab({name}): {err}"));
-                                return Ok(());
-                            }
-                        },
-                        Err(_) => return Ok(()),
+                    let dest = self.with_tab_set(|tabs| tabs.take_for_switch(MAIN_TAB));
+                    let dest_history = match dest {
+                        Some(Ok(history)) => history,
+                        Some(Err(err)) => {
+                            self.show_error(&format!("remove_tab({name}): {err}"), screen);
+                            return Ok(());
+                        }
+                        None => return Ok(()),
                     };
                     if let Some(dest_history) = dest_history {
                         let old_history = match screen.swap_history(dest_history) {
                             Ok(h) => h,
                             Err(err) => {
-                                screen.print_error(&format!(
-                                    "remove_tab({name}): swap failed: {err}"
-                                ));
+                                self.show_error(
+                                    &format!("remove_tab({name}): swap failed: {err}"),
+                                    screen,
+                                );
                                 return Ok(());
                             }
                         };
-                        if let Ok(mut tab_set) = self.session.tab_set.lock() {
-                            if let Err(err) = tab_set.complete_switch(old_history) {
-                                screen.print_error(&format!("remove_tab({name}): {err}"));
-                                return Ok(());
-                            }
+                        if let Some(Err(err)) =
+                            self.with_tab_set(|tabs| tabs.complete_switch(old_history))
+                        {
+                            self.show_error(&format!("remove_tab({name}): {err}"), screen);
+                            return Ok(());
                         }
                     }
                 }
-                if let Ok(mut tab_set) = self.session.tab_set.lock() {
-                    if let Err(err) = tab_set.remove(&name) {
-                        screen.print_error(&format!("remove_tab({name}): {err}"));
-                        return Ok(());
-                    }
+                if let Some(Err(err)) = self.with_tab_set(|tabs| tabs.remove(&name)) {
+                    self.show_error(&format!("remove_tab({name}): {err}"), screen);
+                    return Ok(());
                 }
                 self.refresh_tab_indicator(screen);
                 Ok(())
@@ -873,6 +973,313 @@ mod event_test {
         assert!(handler
             .handle_output_events(Event::Error("error message".to_string()), &mut screen)
             .is_ok());
+    }
+
+    fn activate_matching_tab(session: &Session) {
+        // Drop startup output so the test only counts lines produced after the switch.
+        drop(session.lua_script.lock().unwrap().get_output_lines());
+        let mut tabs = session.tab_set.lock().unwrap();
+        tabs.create("chat", TabOpts::default()).unwrap();
+        tabs.add_filter("chat", "testing ").unwrap();
+        assert!(tabs.take_for_switch("chat").unwrap().is_some());
+        tabs.complete_switch(crate::ui::History::for_tab(1))
+            .unwrap();
+    }
+
+    fn assert_inactive_main_history(session: &Session, expected: &[&str]) {
+        let mut tabs = session.tab_set.lock().unwrap();
+        assert_eq!(tabs.active_name(), "chat");
+        let main = tabs
+            .list()
+            .into_iter()
+            .find(|tab| tab.name == MAIN_TAB)
+            .unwrap();
+        assert_eq!(main.unread as usize, expected.len());
+        let history = tabs.take_for_switch(MAIN_TAB).unwrap().unwrap();
+        let lines: Vec<_> = history.iter().map(Line::clean_line).collect();
+        assert_eq!(lines, expected);
+    }
+
+    #[test]
+    fn test_tab_routing_lua_command_output_and_echo() {
+        let (session, reader, _timer_reader) = build_session();
+        activate_matching_tab(&session);
+
+        let command = r#"/lua mud.send("testing send"); blight.output("testing output")"#;
+        let mut screen = MockUserInterface::new();
+        screen
+            .expect_store_send()
+            .times(2)
+            .returning(|line, history| history.append_str(&format!("> {}", line.clean_line())));
+        screen
+            .expect_store_output()
+            .times(1)
+            .returning(|line, history| history.append_line(line.clone()));
+        screen.expect_set_tab_indicator().returning(|_| Ok(()));
+        let mut screen: Box<dyn UserInterface> = Box::new(screen);
+        let mut handler = EventHandler::from(&session);
+        handler
+            .handle_server_events(
+                Event::ServerInput(Line::from(command)),
+                &mut screen,
+                &mut None,
+            )
+            .unwrap();
+
+        let send = reader.try_recv().unwrap();
+        assert!(matches!(&send, Event::ServerInput(line) if line.line() == "testing send"));
+        handler
+            .handle_server_events(send, &mut screen, &mut None)
+            .unwrap();
+
+        assert_inactive_main_history(
+            &session,
+            &[&format!("> {command}"), "testing output", "> testing send"],
+        );
+    }
+
+    #[test]
+    fn test_tab_routing_mirrors_commands_only_to_the_active_opted_in_tab() {
+        let (session, reader, _timer_reader) = build_session();
+        activate_matching_tab(&session);
+        session
+            .tab_set
+            .lock()
+            .unwrap()
+            .create(
+                "combat",
+                TabOpts {
+                    show_commands: true,
+                    ..TabOpts::default()
+                },
+            )
+            .unwrap();
+        session
+            .lua_script
+            .lock()
+            .unwrap()
+            .eval(r#"mud.send("script command")"#)
+            .unwrap();
+        let scripted = reader.try_recv().unwrap();
+        assert!(matches!(&scripted, Event::ServerInput(line)
+            if line.flags.source.as_deref() == Some("script")));
+
+        let mut screen = MockUserInterface::new();
+        screen
+            .expect_store_send()
+            .times(3)
+            .returning(|line, history| history.append_str(&format!("> {}", line.clean_line())));
+        for command in ["typed command", "script command"] {
+            screen
+                .expect_print_send()
+                .with(eq(Line::from(command)))
+                .times(1)
+                .return_const(());
+        }
+        screen.expect_set_tab_indicator().returning(|_| Ok(()));
+        let mut screen: Box<dyn UserInterface> = Box::new(screen);
+        let mut handler = EventHandler::from(&session);
+        let set_show_commands = |show_commands| TabCommand::SetShowCommands {
+            name: "chat".into(),
+            show_commands,
+        };
+        handler
+            .handle_tab_command(set_show_commands(true), &mut screen)
+            .unwrap();
+        let mut typed = Line::from("typed command");
+        typed.flags.source = Some("user".into());
+        for event in [Event::ServerInput(typed), scripted] {
+            handler
+                .handle_server_events(event, &mut screen, &mut None)
+                .unwrap();
+        }
+        handler
+            .handle_tab_command(set_show_commands(false), &mut screen)
+            .unwrap();
+        let mut typed = Line::from("typed after opt-out");
+        typed.flags.source = Some("user".into());
+        handler
+            .handle_server_events(Event::ServerInput(typed), &mut screen, &mut None)
+            .unwrap();
+
+        assert_inactive_main_history(
+            &session,
+            &[
+                "> typed command",
+                "> script command",
+                "> typed after opt-out",
+            ],
+        );
+        let mut tabs = session.tab_set.lock().unwrap();
+        tabs.complete_switch(crate::ui::History::for_tab(1))
+            .unwrap();
+        assert_eq!(tabs.list()[2].unread, 0);
+        assert!(tabs.take_for_switch("combat").unwrap().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_tab_routing_suppressed_lua_echoes_do_not_reach_main() {
+        let (session, reader, _timer_reader) = build_session();
+        activate_matching_tab(&session);
+        session
+            .tab_set
+            .lock()
+            .unwrap()
+            .set_show_commands("chat", true)
+            .unwrap();
+        session
+            .lua_script
+            .lock()
+            .unwrap()
+            .eval(
+                r#"mud.send("testing gagged", { gag = true, skip_log = false })
+                   mud.send("testing echo disabled")"#,
+            )
+            .unwrap();
+
+        let mut screen: Box<dyn UserInterface> = Box::new(MockUserInterface::new());
+        let mut handler = EventHandler::from(&session);
+        let gagged = reader.try_recv().unwrap();
+        assert!(matches!(&gagged, Event::ServerInput(line) if line.flags.gag));
+        handler
+            .handle_server_events(gagged, &mut screen, &mut None)
+            .unwrap();
+
+        session.echo_input.store(false, Ordering::Relaxed);
+        let ungagged = reader.try_recv().unwrap();
+        assert!(matches!(&ungagged, Event::ServerInput(line) if !line.flags.gag));
+        handler
+            .handle_server_events(ungagged, &mut screen, &mut None)
+            .unwrap();
+
+        assert_inactive_main_history(&session, &[]);
+    }
+
+    #[test]
+    fn test_tab_routing_lua_listener_output_bypasses_filters() {
+        let (session, _reader, _timer_reader) = build_session();
+        activate_matching_tab(&session);
+        session
+            .tab_set
+            .lock()
+            .unwrap()
+            .set_show_commands("chat", true)
+            .unwrap();
+        session
+            .lua_script
+            .lock()
+            .unwrap()
+            .eval(
+                r#"mud.add_output_listener(function(line)
+                    blight.output("testing script output")
+                    return line
+                end)"#,
+            )
+            .unwrap();
+
+        let mut screen = MockUserInterface::new();
+        screen
+            .expect_print_output()
+            .with(eq(Line::from("testing MUD output")))
+            .times(1)
+            .return_const(());
+        screen
+            .expect_store_output()
+            .times(1)
+            .returning(|line, history| history.append_line(line.clone()));
+        screen.expect_set_tab_indicator().returning(|_| Ok(()));
+        let mut screen: Box<dyn UserInterface> = Box::new(screen);
+        let handler = EventHandler::from(&session);
+        handler
+            .handle_output_events(
+                Event::MudOutput(Line::from("testing MUD output")),
+                &mut screen,
+            )
+            .unwrap();
+
+        assert_inactive_main_history(&session, &["testing MUD output", "testing script output"]);
+    }
+
+    #[test]
+    fn test_tab_routing_errors_respect_visibility() {
+        let (session, _reader, _timer_reader) = build_session();
+        activate_matching_tab(&session);
+        session
+            .tab_set
+            .lock()
+            .unwrap()
+            .create("other", TabOpts::default())
+            .unwrap();
+
+        let mut screen = MockUserInterface::new();
+        screen
+            .expect_store_error()
+            .times(2)
+            .returning(|message, history| history.append_str(&format!("[!!] {message}")));
+        screen
+            .expect_print_error()
+            .with(eq("shown in main and chat"))
+            .times(1)
+            .return_const(());
+        screen
+            .expect_print_error()
+            .with(eq("shown in chat only"))
+            .times(1)
+            .return_const(());
+        screen.expect_set_tab_indicator().returning(|_| Ok(()));
+        let mut screen: Box<dyn UserInterface> = Box::new(screen);
+        let handler = EventHandler::from(&session);
+
+        let emit_error = |message: &str, screen: &mut Box<dyn UserInterface>| {
+            handler
+                .handle_output_events(Event::Error(message.into()), screen)
+                .unwrap();
+        };
+        let set_show_errors = |name: &str, show_errors, screen: &mut Box<dyn UserInterface>| {
+            handler
+                .handle_tab_command(
+                    TabCommand::SetShowErrors {
+                        name: name.into(),
+                        show_errors,
+                    },
+                    screen,
+                )
+                .unwrap();
+        };
+
+        emit_error("shown in main and chat", &mut screen);
+        set_show_errors("chat", false, &mut screen);
+        set_show_errors("missing", false, &mut screen);
+        set_show_errors(MAIN_TAB, false, &mut screen);
+        emit_error("hidden in both tabs", &mut screen);
+        set_show_errors("chat", true, &mut screen);
+        emit_error("shown in chat only", &mut screen);
+
+        assert_inactive_main_history(
+            &session,
+            &[
+                "[!!] shown in main and chat",
+                "[!!] set_tab_show_errors(missing): no such tab: missing",
+            ],
+        );
+        session
+            .tab_set
+            .lock()
+            .unwrap()
+            .complete_switch(crate::ui::History::for_tab(1))
+            .unwrap();
+        emit_error("hidden in active main", &mut screen);
+
+        let mut tabs = session.tab_set.lock().unwrap();
+        assert_eq!(
+            tabs.list()
+                .into_iter()
+                .find(|tab| tab.name == "other")
+                .unwrap()
+                .unread,
+            0
+        );
+        assert!(tabs.take_for_switch("other").unwrap().unwrap().is_empty());
     }
 
     #[test]

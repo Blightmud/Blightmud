@@ -458,6 +458,8 @@ impl UserData for Blight {
                             .get::<Option<bool>>("gag_main")
                             .unwrap_or(None)
                             .unwrap_or(false),
+                        show_errors: t.get::<Option<bool>>("show_errors")?.unwrap_or(true),
+                        show_commands: t.get::<Option<bool>>("show_commands")?.unwrap_or(false),
                         history_lines: t
                             .get::<Option<u64>>("history_lines")
                             .unwrap_or(None)
@@ -526,6 +528,36 @@ impl UserData for Blight {
         );
 
         methods.add_function(
+            "set_tab_show_errors",
+            |ctx, (name, show_errors): (String, bool)| -> mlua::Result<()> {
+                let this_aux = ctx.globals().get::<AnyUserData>("blight")?;
+                let this = this_aux.borrow::<Blight>()?;
+                this.main_writer
+                    .send(Event::TabCommand(TabCommand::SetShowErrors {
+                        name,
+                        show_errors,
+                    }))
+                    .map_err(mlua::Error::external)?;
+                Ok(())
+            },
+        );
+
+        methods.add_function(
+            "set_tab_show_commands",
+            |ctx, (name, show_commands): (String, bool)| -> mlua::Result<()> {
+                let this_aux = ctx.globals().get::<AnyUserData>("blight")?;
+                let this = this_aux.borrow::<Blight>()?;
+                this.main_writer
+                    .send(Event::TabCommand(TabCommand::SetShowCommands {
+                        name,
+                        show_commands,
+                    }))
+                    .map_err(mlua::Error::external)?;
+                Ok(())
+            },
+        );
+
+        methods.add_function(
             "set_tab_label",
             |ctx, (name, label): (String, String)| -> mlua::Result<()> {
                 let this_aux = ctx.globals().get::<AnyUserData>("blight")?;
@@ -569,7 +601,7 @@ impl UserData for Blight {
         );
 
         // Read-only introspection: snapshot of the current tab set.
-        // Returns an array of tables: { {name, label, unread, active}, ... }
+        // Queued tab changes appear after the main loop applies them.
         methods.add_function("tabs", |ctx, _: ()| -> mlua::Result<mlua::Table> {
             let this_aux = ctx.globals().get::<AnyUserData>("blight")?;
             let this = this_aux.borrow::<Blight>()?;
@@ -585,6 +617,8 @@ impl UserData for Blight {
                         entry.set("shortcut", tab.shortcut)?;
                         entry.set("unread", tab.unread)?;
                         entry.set("active", tab.active)?;
+                        entry.set("show_errors", tab.show_errors)?;
+                        entry.set("show_commands", tab.show_commands)?;
                         arr.set(i + 1, entry)?;
                     }
                 }

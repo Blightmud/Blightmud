@@ -274,8 +274,11 @@ impl UserInterface for SplitScreen {
     }
 
     fn print_error(&mut self, output: &str) {
-        let line = &format!("{}[!!] {}{}", Fg(color::Red), output, Fg(color::Reset));
-        self.print_line(line.to_internal_line());
+        self.print_line(Self::error_line(output));
+    }
+
+    fn store_error(&self, error: &str, history: &mut History) {
+        history.append_line(Self::error_line(error));
     }
 
     fn print_info(&mut self, output: &str) {
@@ -289,29 +292,19 @@ impl UserInterface for SplitScreen {
         if line.flags.screen_clear {
             self.clear_output_area().ok();
         }
-        let raw = match line.print_line() {
-            Some(r) => r,
-            None => return,
-        };
-        if !line.is_utf8() || raw.trim().is_empty() {
-            self.print_line(line.clone());
-        } else {
-            let padding = if self.show_tags { 2 } else { 0 };
-            let segments: Vec<String> = wrap_line(raw, self.width as usize, padding)
-                .into_iter()
-                .map(str::to_string)
-                .collect();
-            let count = segments.len();
-            let cur_line = self.history.len();
-            for segment in segments {
-                let mut entry = line.clone();
-                entry.set_content(&segment);
-                self.print_line(entry);
-            }
-            if self.scroll_data.scroll_lock && count > self.height as usize {
-                self.scroll_to(cur_line).ok();
-            }
+        let cur_line = self.history.len();
+        let count = Self::for_each_output_line(line, self.width, self.show_tags, |entry| {
+            self.print_line(entry);
+        });
+        if self.scroll_data.scroll_lock && count > self.height as usize {
+            self.scroll_to(cur_line).ok();
         }
+    }
+
+    fn store_output(&self, line: &Line, history: &mut History) {
+        Self::for_each_output_line(line, self.width, self.show_tags, |entry| {
+            history.append_line(entry);
+        });
     }
 
     fn print_prompt(&mut self, prompt: &Line) {
@@ -394,22 +387,15 @@ impl UserInterface for SplitScreen {
         if self.scroll_data.active && send.flags.source != Some("script".to_string()) {
             self.reset_scroll().ok();
         }
-        if let Some(line) = send.print_line() {
-            let line = &format!(
-                "{}{}> {}{}",
-                termion::style::Reset,
-                Fg(color::LightYellow),
-                line,
-                Fg(color::Reset),
-            );
-            for line in wrap_line(
-                line,
-                self.width as usize,
-                if self.show_tags { 2 } else { 0 },
-            ) {
-                self.print_line(line.to_internal_line());
-            }
-        }
+        Self::for_each_send_line(send, self.width, self.show_tags, |line| {
+            self.print_line(line);
+        });
+    }
+
+    fn store_send(&self, send: &Line, history: &mut History) {
+        Self::for_each_send_line(send, self.width, self.show_tags, |line| {
+            history.append_line(line);
+        });
     }
 
     fn reset(&mut self) -> Result<()> {
@@ -750,6 +736,49 @@ impl UserInterface for SplitScreen {
 }
 
 impl SplitScreen {
+    fn error_line(error: &str) -> Line {
+        format!("{}[!!] {}{}", Fg(color::Red), error, Fg(color::Reset)).to_internal_line()
+    }
+
+    fn for_each_output_line(
+        line: &Line,
+        width: u16,
+        show_tags: bool,
+        mut emit: impl FnMut(Line),
+    ) -> usize {
+        let Some(raw) = line.print_line() else {
+            return 0;
+        };
+        if !line.is_utf8() || raw.trim().is_empty() {
+            emit(line.clone());
+            return 1;
+        }
+        let segments = wrap_line(raw, width as usize, if show_tags { 2 } else { 0 });
+        let count = segments.len();
+        for segment in segments {
+            let mut entry = line.clone();
+            entry.set_content(segment);
+            emit(entry);
+        }
+        count
+    }
+
+    fn for_each_send_line(send: &Line, width: u16, show_tags: bool, mut emit: impl FnMut(Line)) {
+        let Some(line) = send.print_line() else {
+            return;
+        };
+        let echo = format!(
+            "{}{}> {}{}",
+            termion::style::Reset,
+            Fg(color::LightYellow),
+            line,
+            Fg(color::Reset),
+        );
+        for line in wrap_line(&echo, width as usize, if show_tags { 2 } else { 0 }) {
+            emit(line.to_internal_line());
+        }
+    }
+
     pub fn new(screen: Box<dyn Write>, history: History) -> Result<Self> {
         let (width, height) = termion::terminal_size()?;
 
@@ -1257,6 +1286,25 @@ mod screen_test {
 
     fn rendered(sink: &Arc<Mutex<Vec<u8>>>) -> String {
         String::from_utf8(sink.lock().unwrap().clone()).unwrap()
+    }
+
+    #[test]
+    fn inactive_history_wraps_lua_output_before_the_next_line() {
+        let (mut screen, sink) = test_screen(10, 1);
+        screen.show_tags = true;
+        let mut inactive = History::new();
+        let long = Line::from("alpha beta gamma");
+        let next = Line::from("next");
+
+        screen.store_output(&long, &mut inactive);
+        screen.store_output(&next, &mut inactive);
+        assert!(sink.lock().unwrap().is_empty());
+        assert_eq!(inactive.len(), 4);
+        assert_eq!(inactive.get(3).clean_line(), "next");
+
+        screen.print_output(&long);
+        screen.print_output(&next);
+        assert!(inactive.iter().eq(screen.history.iter()));
     }
 
     /// The default configuration must not take the row path at all.

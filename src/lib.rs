@@ -275,6 +275,8 @@ fn run(main_thread_read: Receiver<Event>, mut session: Session, rt: RuntimeConfi
     let mut fs_monitor = FSMonitor::new(session.main_writer.clone())?;
 
     screen.setup()?;
+    let mut input_height = screen.input_height();
+    let mut requested_input_height = input_height;
 
     let _ = spawn_input_thread(session.clone());
     let _ = register_terminal_resize_listener(session.clone());
@@ -338,6 +340,10 @@ For more info: https://github.com/LiquidityC/Blightmud/issues/173"#;
     let mut quit_pending = false;
     let mut quit_error: Option<String> = None;
     while let Ok(event) = main_thread_read.recv() {
+        let notify_dimensions = matches!(
+            &event,
+            Event::Redraw | Event::StatusAreaHeight(_) | Event::InputHeight(_)
+        );
         match event {
             Event::SetPromptInput(line) => {
                 if let Ok(mut buffer) = session.command_buffer.lock() {
@@ -417,15 +423,8 @@ For more info: https://github.com/LiquidityC/Blightmud/issues/173"#;
                     if let Ok(mut lua) = session.lua_script.lock() {
                         lua.set_reader_mode(value);
                     }
-                    // The screen is replaced wholesale here, so a configured
-                    // input height has to be carried across or it is silently
-                    // lost on every reader-mode toggle.
-                    let input_height = screen.input_height();
                     screen = Box::new(UiWrapper::new_from(screen, &session, value)?);
-                    screen.set_input_height(input_height)?;
-                    if let Ok(mut lua) = session.lua_script.lock() {
-                        lua.set_input_height(screen.input_height());
-                    }
+                    screen.set_input_height(requested_input_height)?;
                 }
                 HIDE_TOPBAR
                 | SCROLL_SPLIT
@@ -519,22 +518,10 @@ For more info: https://github.com/LiquidityC/Blightmud/issues/173"#;
             | Event::FindBackward(_) => {
                 event_handler.handle_scroll_events(event, &mut screen)?;
             }
-            Event::StatusAreaHeight(height) => {
-                screen.set_status_area_height(height)?;
-                if let Ok(mut script) = session.lua_script.lock() {
-                    // Resizing a region changes the writable area the MUD is
-                    // told about, but the dimension listeners only fired on
-                    // Redraw, so NAWS never re-reported. Pre-existing for the
-                    // status area; fixed here for both.
-                    script.set_dimensions((screen.width(), screen.height()));
-                }
-            }
+            Event::StatusAreaHeight(height) => screen.set_status_area_height(height)?,
             Event::InputHeight(height) => {
+                requested_input_height = height;
                 screen.set_input_height(height)?;
-                if let Ok(mut script) = session.lua_script.lock() {
-                    script.set_input_height(screen.input_height());
-                    script.set_dimensions((screen.width(), screen.height()));
-                }
             }
             Event::ShowTags(show) => screen.set_show_tags(show)?,
             Event::SetTagMask(mask) => screen.set_tag_mask(mask),
@@ -584,7 +571,7 @@ For more info: https://github.com/LiquidityC/Blightmud/issues/173"#;
                         screen.print_output(l);
                     });
                     screen.print_info("Clearing scripts...");
-                    script.reset((screen.width(), screen.height()))?;
+                    script.reset((screen.width(), screen.height()), screen.input_height())?;
                     screen.print_info("Done");
                 }
                 session.timer_writer.send(TimerEvent::Clear(true))?;
@@ -641,9 +628,6 @@ For more info: https://github.com/LiquidityC/Blightmud/issues/173"#;
             }
             Event::Redraw => {
                 screen.setup()?;
-                if let Ok(mut script) = session.lua_script.lock() {
-                    script.set_dimensions((screen.width(), screen.height()));
-                }
                 let prompt_input = session.prompt_input.lock().unwrap();
                 // A character index, not a byte length: `.len()` put the
                 // cursor past the end of any non-ASCII buffer, which a
@@ -675,6 +659,14 @@ For more info: https://github.com/LiquidityC/Blightmud/issues/173"#;
                 quit_pending = false;
             }
         };
+        let granted_height = screen.input_height();
+        if notify_dimensions || granted_height != input_height {
+            input_height = granted_height;
+            if let Ok(mut script) = session.lua_script.lock() {
+                script.set_input_height(input_height);
+                script.set_dimensions((screen.width(), screen.height()));
+            }
+        }
         screen.flush();
     }
     if let Ok(lua) = session.lua_script.lock() {

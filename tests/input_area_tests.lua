@@ -13,6 +13,11 @@ end)
 -- ---- blight.input_height ------------------------------------------------
 assert_eq(blight.input_height(), 1)   -- default leaves today's layout alone
 
+local reported_heights = {}
+blight.on_dimensions_change(function()
+    table.insert(reported_heights, blight.input_height())
+end)
+
 assert_eq(blight.input_height(3), 3)  -- set returns what was set
 assert_eq(blight.input_height(), 3)   -- and reads back
 
@@ -63,5 +68,9 @@ timer.add(1, 1, function()
     -- echo of the request: NAWS sends this number to the MUD, so an echo would
     -- advertise a window height the screen never had.
     assert_eq(blight.input_height(), 1)
+    assert(#reported_heights > 0, "expected a dimensions notification")
+    for _, height in ipairs(reported_heights) do
+        assert_eq(height, 1)
+    end
     script.reset()
 end)

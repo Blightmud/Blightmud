@@ -231,19 +231,13 @@ impl UserInterface for SplitScreen {
             }
             // The top area's height is only known once the rows above have
             // been reconciled, and it is an input to every other boundary.
-            let layout = ScreenLayout::compute(
-                height,
-                self.top_area.visible_row_count(),
-                self.status_area.height(),
-                self.input_height,
-            )
-            .ok_or(TerminalSizeError)?;
+            self.input_auto_expand = settings.get(INPUT_AUTO_EXPAND)?;
+            let layout = self.requested_layout().ok_or(TerminalSizeError)?;
 
             // The layout is free to grant fewer rows than were requested. Take
             // what it gave, so `input_height()` reports the truth to NAWS
             // rather than echoing back what Lua asked for.
             self.input_height = layout.input_height;
-            self.input_auto_expand = settings.get(INPUT_AUTO_EXPAND)?;
             self.output_start_line = layout.output_start_line;
             self.output_line = layout.output_line;
             self.mud_prompt_line = layout.mud_prompt_line;
@@ -647,7 +641,6 @@ impl UserInterface for SplitScreen {
         if height == self.input_height {
             return Ok(());
         }
-        self.input_height = height;
         self.setup()?;
         let input_str = self.prompt_input.as_str().to_owned();
         self.print_prompt_input(&input_str, self.prompt_input_pos);
@@ -914,13 +907,18 @@ impl SplitScreen {
         Ok(())
     }
 
-    /// The height the input area wants for `row_count` rows of content.
-    /// With auto-expand off this is just the configured height.
-    fn effective_input_height(&self, row_count: usize) -> u16 {
-        input_layout::desired_height(
-            row_count,
-            self.input_height_setting.max(self.input_height),
-            self.input_auto_expand,
+    fn requested_layout(&self) -> Option<ScreenLayout> {
+        let input_height = if self.input_auto_expand {
+            let row_count = input_layout::rows(&self.prompt_input, self.width).len();
+            input_layout::desired_height(row_count, self.input_height_setting, true)
+        } else {
+            self.input_height_setting
+        };
+        ScreenLayout::compute(
+            self.height,
+            self.top_area.visible_row_count(),
+            self.status_area.height(),
+            input_height,
         )
     }
 
@@ -930,7 +928,7 @@ impl SplitScreen {
     fn print_prompt_input_rows(&mut self, input: &str, pos: usize) {
         let rows = input_layout::rows(input, self.width);
         let (cursor_row, cursor_col) = input_layout::cursor_row_col(input, pos, self.width);
-        let height = self.effective_input_height(rows.len());
+        let height = self.input_height;
         let window = input_layout::visible_rows(rows.len(), cursor_row as usize, height);
 
         self.cursor_prompt_row = (cursor_row as usize).saturating_sub(window.start) as u16;
@@ -1018,12 +1016,10 @@ impl SplitScreen {
     }
 
     fn goto_prompt(&self) -> String {
+        let row = self.cursor_prompt_row.min(self.input_height - 1);
         format!(
             "{}",
-            termion::cursor::Goto(
-                self.cursor_prompt_pos,
-                self.prompt_line + self.cursor_prompt_row
-            ),
+            termion::cursor::Goto(self.cursor_prompt_pos, self.prompt_line + row),
         )
     }
 
@@ -1448,6 +1444,36 @@ mod screen_test {
         assert!(out.contains("r2") && out.contains("r3"));
         assert!(!out.contains("r0"), "row 0 has scrolled out of the area");
         assert!(screen.cursor_prompt_row < screen.input_height);
+    }
+
+    #[test]
+    fn input_rendering_stays_within_the_granted_rows() {
+        let (mut screen, sink) = test_screen(20, 2);
+        screen.input_height_setting = INPUT_HEIGHT_MAX;
+        let input = "r0\nr1\nr2\nr3";
+        screen.print_prompt_input(input, input.chars().count());
+
+        let out = rendered(&sink);
+        assert!(out.contains("r2") && out.contains("r3"));
+        assert!(!out.contains("r0") && !out.contains("r1"));
+        assert_eq!(screen.cursor_prompt_row, 1);
+        assert_eq!(out.matches(&termion::clear::CurrentLine.to_string()).count(), 2);
+    }
+
+    #[test]
+    fn layout_retries_the_configured_height_after_a_clamp() {
+        let (mut screen, _) = test_screen(20, 6);
+        screen.height = screen.top_area.visible_row_count() + 6;
+        screen.input_height = screen.requested_layout().unwrap().input_height;
+        assert_eq!(screen.input_height, 2);
+
+        screen.height = 24;
+        assert_eq!(screen.requested_layout().unwrap().input_height, 6);
+        screen.input_auto_expand = true;
+        screen.prompt_input = "0\n1\n2\n3\n4\n5\n6".into();
+        assert_eq!(screen.requested_layout().unwrap().input_height, 7);
+        screen.input_auto_expand = false;
+        assert_eq!(screen.requested_layout().unwrap().input_height, 6);
     }
 
     /// `goto_prompt` addresses the cursor's row within the area, not always

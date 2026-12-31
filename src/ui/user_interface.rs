@@ -5,7 +5,7 @@ use mockall::automock;
 
 use crate::model::{Line, Regex, TagMask};
 use crate::tabs::TabInfo;
-use crate::tools::printable_chars::PrintableCharsIterator;
+use crate::tools::printable_chars::{char_display_width, PrintableCharsIterator};
 
 use anyhow::Result;
 
@@ -112,64 +112,81 @@ pub fn wrap_line(line: &str, width: usize, padding: usize) -> Vec<&str> {
         }
 
         let mut last_cut: usize = 0;
-        let mut last_space: usize = 0;
-        let mut print_length = 0;
-        let mut print_length_since_space = 0;
-        for (length, c) in line.printable_char_indices() {
-            // Keep track of printable line length
-            print_length += 1;
+        let printable_chars = line.printable_char_indices().collect::<Vec<_>>();
 
-            // Keep track of last occurence of <space> and how many printable
-            // characters followed it
-            print_length_since_space += 1;
-            if c == ' ' && print_length < width {
-                last_space = length;
-                print_length_since_space = 0;
-            }
+        while last_cut < line.len() {
+            let mut print_width = 0;
+            let mut last_space = None;
+            let mut did_cut = false;
+            let first_printable =
+                printable_chars.partition_point(|(byte_index, _)| *byte_index < last_cut);
 
-            // Split the line if it's print length reaches screen width
-            if print_length >= width {
-                // Cut from last space if there is any. Otherwise just cut.
-                if last_cut < last_space {
-                    lines.push(&line[last_cut..last_space]);
-                    print_length = print_length_since_space;
-                    last_cut = last_space + 1;
-                } else {
-                    lines.push(&line[last_cut..length + c.len_utf8()]);
-                    print_length = 0;
-                    last_cut = length + c.len_utf8();
+            for &(byte_index, c) in &printable_chars[first_printable..] {
+                let char_width = char_display_width(c, print_width);
+
+                if print_width + char_width > width {
+                    if let Some(space_index) = last_space {
+                        lines.push(&line[last_cut..space_index]);
+                        last_cut = space_index + 1;
+                    } else if byte_index > last_cut {
+                        lines.push(&line[last_cut..byte_index]);
+                        last_cut = byte_index;
+                    } else {
+                        let next_index = byte_index + c.len_utf8();
+                        lines.push(&line[last_cut..next_index]);
+                        last_cut = next_index;
+                    }
+                    did_cut = true;
+                    break;
+                }
+
+                print_width += char_width;
+                if c == ' ' && byte_index > last_cut && print_width < width {
+                    last_space = Some(byte_index);
+                }
+
+                if print_width == width {
+                    if let Some(space_index) = last_space {
+                        lines.push(&line[last_cut..space_index]);
+                        last_cut = space_index + 1;
+                    } else {
+                        let next_index = byte_index + c.len_utf8();
+                        lines.push(&line[last_cut..next_index]);
+                        last_cut = next_index;
+                    }
+                    did_cut = true;
+                    break;
                 }
             }
-        }
 
-        // Push the rest of the line if there is anything left
-        if last_cut < line.len() && !line[last_cut..].trim().is_empty() {
-            lines.push(&line[last_cut..]);
+            if !did_cut {
+                if !line[last_cut..].trim().is_empty() {
+                    lines.push(&line[last_cut..]);
+                }
+                break;
+            }
         }
     }
     lines
 }
 
-/// Hard-wrap a single line to `width` display columns, **losslessly**.
+/// Hard-wrap a single line to `width` display columns, losslessly.
 ///
-/// This is deliberately a second wrapper rather than an option on
-/// [`wrap_line`]. `wrap_line` is tuned for MUD *output* and is lossy by
-/// design: it breaks on word boundaries and drops the boundary space, and it
-/// discards a trailing segment that is entirely whitespace. That is right for
-/// prose and wrong for an input area, where the wrapped rows have to partition
-/// the buffer exactly — a dropped space shifts every character after it, so
-/// the cursor would render a column away from the text it edits.
+/// This is a second wrapper rather than an option on [`wrap_line`], which is
+/// tuned for MUD output and lossy by design: it breaks on word boundaries and
+/// drops the boundary space, and discards a trailing whitespace-only segment.
+/// An input area needs the wrapped rows to partition the buffer exactly, or
+/// the cursor renders a column away from the text it edits.
 ///
 /// The returned slices concatenate back to `line` byte for byte. Breaks only
-/// ever land on printable-character boundaries, so an escape sequence is never
+/// land on printable-character boundaries, so an escape sequence is never
 /// split; escapes are carried into whatever row they start in and consume no
-/// columns. A consequence, accepted rather than fixed: an SGR run that spans a
-/// break is not re-emitted on the continuation row, so styling stops there.
+/// columns. An SGR run that spans a break is not re-emitted on the
+/// continuation row, so styling stops there.
 ///
-/// `line` must not contain `'\n'`. The vte parser behind
-/// `printable_char_indices` routes `'\n'` to `execute`, not `print`, so it is
-/// invisible here and two logical rows would silently be measured as one.
-/// Split on `'\n'` first, then call this on each segment.
+/// `line` must not contain `'\n'`: the vte parser behind
+/// `printable_char_indices` routes `'\n'` to `execute`, not `print`, so two
+/// logical rows would silently measure as one. Split on `'\n'` first.
 pub fn wrap_line_hard(line: &str, width: usize) -> Vec<&str> {
     debug_assert!(
         !line.contains('\n'),
@@ -240,6 +257,19 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0], "hello");
         assert_eq!(lines[1], "world!!");
+    }
+
+    #[test]
+    fn test_wrap_line_with_tabs_at_different_columns() {
+        assert_eq!(wrap_line("\tab", 8, 0), vec!["\t", "ab"]);
+        assert_eq!(wrap_line("abc\tdef", 10, 0), vec!["abc\tde", "f"]);
+        assert_eq!(wrap_line("12345678\tz", 12, 0), vec!["12345678", "\tz"]);
+    }
+
+    #[test]
+    fn test_wrap_line_with_tabs_and_mixed_content() {
+        let line = "\x1b[31mab\t中x\x1b[0m";
+        assert_eq!(wrap_line(line, 10, 0), vec!["\x1b[31mab\t中", "x\x1b[0m"]);
     }
 
     #[test]
@@ -314,9 +344,7 @@ mod tests {
         assert_eq!(lines.len(), 2);
     }
 
-    /// The reason a second wrapper exists at all: `wrap_line` is lossy, and an
-    /// input area cannot be. Both properties are asserted side by side so the
-    /// justification cannot quietly stop being true.
+    /// The rows must concatenate back to the input byte for byte.
     #[test]
     fn wrap_line_hard_preserves_all_characters() {
         for line in [
@@ -334,9 +362,8 @@ mod tests {
             }
         }
 
-        // And the contrast: where `wrap_line` takes its word-break path it
-        // drops the boundary space, so it fails the same round-trip. That is
-        // correct for MUD output, and is why it is left alone.
+        // `wrap_line` drops the word-break space, so it fails the same
+        // round-trip.
         let line = "aaa bbb ccc";
         assert_eq!(wrap_line(line, 6, 0), vec!["aaa", "bbb", "ccc"]);
         assert_eq!(wrap_line(line, 6, 0).concat(), "aaabbbccc");
@@ -357,8 +384,8 @@ mod tests {
         }
     }
 
-    /// A double-width glyph in a one-column terminal fits nowhere. The row has
-    /// to overflow rather than the wrap loop spinning forever.
+    /// A double-width glyph in a one-column terminal overflows its row rather
+    /// than spinning the wrap loop.
     #[test]
     fn wrap_line_hard_terminates_on_glyph_wider_than_terminal() {
         let rows = wrap_line_hard("中文", 1);

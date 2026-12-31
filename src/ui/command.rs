@@ -896,6 +896,33 @@ mod command_test {
         assert_eq!(buffer.get_pos(), 5);
     }
 
+    #[test]
+    fn test_multiline_submit_interrupts_only_on_first_row() {
+        let (mut buffer, _startup_events) = get_command();
+        let (writer, reader) = channel();
+        let mut tts = buffer.tts_ctrl.clone();
+        let mut script = buffer.script.clone();
+        push_string(&mut buffer, "first\nsecond");
+
+        super::parse_key_event(
+            Key::Char('\n'),
+            &mut buffer,
+            &writer,
+            &mut tts,
+            &mut script,
+        );
+
+        for (expected, interrupt) in [("first", true), ("second", false)] {
+            let Event::ServerInput(line) = reader.try_recv().unwrap() else {
+                panic!("expected submitted input");
+            };
+            assert_eq!(line.line(), expected);
+            assert_eq!(line.flags.source.as_deref(), Some("user"));
+            assert_eq!(line.flags.tts_interrupt, interrupt);
+        }
+        assert!(reader.try_recv().is_err());
+    }
+
     /// Each row of a submitted buffer must become its own completion
     /// candidate; a candidate containing a newline could never be typed back.
     #[test]

@@ -106,10 +106,9 @@ impl UserInterface for UiWrapper {
 
     fn print_send(&mut self, send: &crate::model::Line) {
         if let Some(line) = send.print_line() {
-            self.tts_ctrl
-                .lock()
-                .unwrap()
-                .speak_input(line, send.flags.tts_interrupt);
+            let interrupt =
+                send.flags.source.as_deref() != Some("user") || send.flags.tts_interrupt;
+            self.tts_ctrl.lock().unwrap().speak_input(line, interrupt);
         }
         self.screen.print_send(send);
     }

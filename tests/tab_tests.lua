@@ -11,8 +11,14 @@ end)
 
 -- ---- Tab creation + configuration -------------------------------------
 blight.create_tab("chat", { label = "Chat", shortcut = "F2" })
-blight.create_tab("combat", { gag_main = true, history_lines = 2000, show_errors = false })
+blight.create_tab("combat", {
+    gag_main = true,
+    history_lines = 2000,
+    show_errors = false,
+    show_commands = true,
+})
 blight.set_tab_show_errors("main", false)
+blight.set_tab_show_commands("chat", true)
 blight.add_tab_filter("chat", "tells you")
 blight.add_tab_exclude_filter("chat", "^He ")
 blight.set_tab_label("combat", "Combat")
@@ -60,6 +66,9 @@ timer.add(1, 1, function ()
     assert(chat.show_errors == true, "tabs show errors by default")
     assert(by_name.combat.show_errors == false, "create_tab can hide errors")
     assert(by_name.main.show_errors == false, "set_tab_show_errors can hide main errors")
+    assert(by_name.combat.show_commands == true, "create_tab can show command echoes")
+    assert(chat.show_commands == true, "set_tab_show_commands can show command echoes")
+    assert(by_name.main.show_commands == true, "main shows command echoes")
 
     assert(by_name.scratch == nil, "removed tab must not reappear")
 

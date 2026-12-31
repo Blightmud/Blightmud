@@ -6,7 +6,8 @@ to give a "chat-only" or "combat-only" view while still keeping the full
 unfiltered scrollback on the implicit `main` tab.
 
 The `main` tab always exists. Calls to `blight.output(...)` and command
-echoes go to `main`, even while you're viewing another tab. MUD output
+echoes go to `main`, even while you're viewing another tab. A secondary
+tab can also show command echoes while it is active. MUD output
 goes to `main` and any tabs with matching filters. If a matching tab has
 `gag_main = true`, the line stays out of `main`. Use
 `blight.output_to(name, ...)` to send output directly to a tab.
@@ -29,6 +30,8 @@ Create a new named tab.
                             (mirror).
     - `show_errors` (bool) Show errors while this tab is active. Defaults to
                             `true`.
+    - `show_commands` (bool) Also show command echoes while this tab is
+                            active. Defaults to `false`.
     - `history_lines` (number) Approximate scrollback capacity for this tab,
                             in lines. Omit to keep the same depth as `main`
                             (~32k lines). A smaller value bounds the tab's
@@ -140,6 +143,20 @@ To change an existing tab from the input prompt:
 
 ##
 
+***blight.set_tab_show_commands(name, show_commands)***
+Choose whether a secondary tab shows command echoes while it is active.
+This setting applies to commands typed at the prompt and calls to
+`mud.send(...)`. Gagged commands stay hidden, as do all commands when
+input echo is off. The `main` tab always receives visible command echoes.
+Trying to disable them there reports an error.
+
+```lua
+blight.create_tab("combat", { show_commands = true })
+blight.set_tab_show_commands("chat", true)
+```
+
+##
+
 ***blight.set_tab_shortcut(name, shortcut?)***
 Set or clear the keyboard-shortcut hint shown alongside the label in
 the tab indicator.
@@ -176,9 +193,9 @@ blight.output_to("combat", "BOSS DOWN: " .. mob_name)
 
 ***blight.tabs()***
 Return a snapshot of all tabs as an array of tables:
-`{ {name, label, shortcut, unread, active, show_errors}, ... }`. Useful for
-rendering a custom indicator inside a script-managed status line, or for
-debugging at the in-game `/lua` prompt.
+`{ {name, label, shortcut, unread, active, show_errors, show_commands}, ... }`.
+Useful for rendering a custom indicator inside a script-managed status
+line, or for debugging at the in-game `/lua` prompt.
 
 ```lua
 for _, t in ipairs(blight.tabs()) do

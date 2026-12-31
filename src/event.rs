@@ -73,6 +73,10 @@ pub enum TabCommand {
         name: String,
         show_errors: bool,
     },
+    SetShowCommands {
+        name: String,
+        show_commands: bool,
+    },
     /// Send a line directly into a specific tab, bypassing the filter
     /// machinery. Used by `blight.output_to(name, ...)`.
     OutputTo {
@@ -263,16 +267,21 @@ impl EventHandler {
 
     fn echo_send(&self, line: &Line, screen: &mut Box<dyn UserInterface>) {
         let visible = line.print_line().is_some();
-        let main_inactive = self.session.tab_set.lock().is_ok_and(|mut tab_set| {
-            tab_set.write_to_inactive_main(visible as u32, |history| {
-                if visible {
-                    screen.store_send(line, history);
-                }
+        let (show_active, stored) = self
+            .with_tab_set(|tabs| {
+                let stored = visible
+                    && tabs.write_to_inactive_main(1, |history| {
+                        screen.store_send(line, history);
+                    });
+                let show_active =
+                    tabs.active_shows_commands() && (visible || tabs.active_name() == MAIN_TAB);
+                (show_active, stored)
             })
-        });
-        if !main_inactive {
+            .unwrap_or((true, false));
+        if show_active {
             screen.print_send(line);
-        } else if visible {
+        }
+        if stored {
             self.refresh_tab_indicator(screen);
         }
     }
@@ -652,6 +661,17 @@ impl EventHandler {
                 }
                 Ok(())
             }
+            TabCommand::SetShowCommands {
+                name,
+                show_commands,
+            } => {
+                if let Some(Err(err)) =
+                    self.with_tab_set(|tabs| tabs.set_show_commands(&name, show_commands))
+                {
+                    self.show_error(&format!("set_tab_show_commands({name}): {err}"), screen);
+                }
+                Ok(())
+            }
             TabCommand::Switch { name } => {
                 // Two-phase swap: take destination, hand to screen, return old.
                 let dest_history = match self.with_tab_set(|tabs| tabs.take_for_switch(&name)) {
@@ -1019,9 +1039,90 @@ mod event_test {
     }
 
     #[test]
+    fn test_tab_routing_mirrors_commands_only_to_the_active_opted_in_tab() {
+        let (session, reader, _timer_reader) = build_session();
+        activate_matching_tab(&session);
+        session
+            .tab_set
+            .lock()
+            .unwrap()
+            .create(
+                "combat",
+                TabOpts {
+                    show_commands: true,
+                    ..TabOpts::default()
+                },
+            )
+            .unwrap();
+        session
+            .lua_script
+            .lock()
+            .unwrap()
+            .eval(r#"mud.send("script command")"#)
+            .unwrap();
+        let scripted = reader.try_recv().unwrap();
+        assert!(matches!(&scripted, Event::ServerInput(line)
+            if line.flags.source.as_deref() == Some("script")));
+
+        let mut screen = MockUserInterface::new();
+        screen
+            .expect_store_send()
+            .times(3)
+            .returning(|line, history| history.append_str(&format!("> {}", line.clean_line())));
+        for command in ["typed command", "script command"] {
+            screen
+                .expect_print_send()
+                .with(eq(Line::from(command)))
+                .times(1)
+                .return_const(());
+        }
+        screen.expect_set_tab_indicator().returning(|_| Ok(()));
+        let mut screen: Box<dyn UserInterface> = Box::new(screen);
+        let mut handler = EventHandler::from(&session);
+        let set_show_commands = |show_commands| TabCommand::SetShowCommands {
+            name: "chat".into(),
+            show_commands,
+        };
+        handler
+            .handle_tab_command(set_show_commands(true), &mut screen)
+            .unwrap();
+        let mut typed = Line::from("typed command");
+        typed.flags.source = Some("user".into());
+        for event in [Event::ServerInput(typed), scripted] {
+            handler
+                .handle_server_events(event, &mut screen, &mut None)
+                .unwrap();
+        }
+        handler
+            .handle_tab_command(set_show_commands(false), &mut screen)
+            .unwrap();
+        let mut typed = Line::from("typed after opt-out");
+        typed.flags.source = Some("user".into());
+        handler
+            .handle_server_events(Event::ServerInput(typed), &mut screen, &mut None)
+            .unwrap();
+
+        assert_inactive_main_history(
+            &session,
+            &["> typed command", "> script command", "> typed after opt-out"],
+        );
+        let mut tabs = session.tab_set.lock().unwrap();
+        tabs.complete_switch(crate::ui::History::for_tab(1))
+            .unwrap();
+        assert_eq!(tabs.list()[2].unread, 0);
+        assert!(tabs.take_for_switch("combat").unwrap().unwrap().is_empty());
+    }
+
+    #[test]
     fn test_tab_routing_suppressed_lua_echoes_do_not_reach_main() {
         let (session, reader, _timer_reader) = build_session();
         activate_matching_tab(&session);
+        session
+            .tab_set
+            .lock()
+            .unwrap()
+            .set_show_commands("chat", true)
+            .unwrap();
         session
             .lua_script
             .lock()
@@ -1054,6 +1155,12 @@ mod event_test {
     fn test_tab_routing_lua_listener_output_bypasses_filters() {
         let (session, _reader, _timer_reader) = build_session();
         activate_matching_tab(&session);
+        session
+            .tab_set
+            .lock()
+            .unwrap()
+            .set_show_commands("chat", true)
+            .unwrap();
         session
             .lua_script
             .lock()

@@ -145,6 +145,21 @@ impl TabSet {
         Ok(())
     }
 
+    pub fn active_shows_commands(&self) -> bool {
+        self.tabs[self.active].show_commands
+    }
+
+    pub fn set_show_commands(&mut self, name: &str, show_commands: bool) -> Result<(), TabError> {
+        if name == MAIN_TAB && !show_commands {
+            return Err(TabError::MainRequiresCommandEcho);
+        }
+        let idx = self
+            .idx_of(name)
+            .ok_or_else(|| TabError::Missing(name.to_string()))?;
+        self.tabs[idx].show_commands = show_commands;
+        Ok(())
+    }
+
     pub fn list(&self) -> Vec<TabInfo> {
         self.tabs
             .iter()
@@ -156,6 +171,7 @@ impl TabSet {
                 unread: t.unread,
                 active: i == self.active,
                 show_errors: t.show_errors,
+                show_commands: t.show_commands,
             })
             .collect()
     }
@@ -361,6 +377,19 @@ mod tests {
         assert_eq!(info.len(), 1);
         assert_eq!(info[0].name, MAIN_TAB);
         assert!(info[0].active);
+    }
+
+    #[test]
+    fn command_echoes_are_optional_only_for_secondary_tabs() {
+        let mut ts = fresh();
+        ts.create("chat", TabOpts::default()).unwrap();
+        assert!(!ts.list()[1].show_commands);
+        assert!(matches!(
+            ts.set_show_commands(MAIN_TAB, false),
+            Err(TabError::MainRequiresCommandEcho)
+        ));
+        assert!(ts.active_shows_commands());
+        assert!(ts.list()[0].show_commands);
     }
 
     #[test]

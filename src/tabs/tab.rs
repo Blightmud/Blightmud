@@ -24,6 +24,8 @@ pub struct TabOpts {
     pub gag_main: bool,
     /// Whether errors appear in this tab. Defaults to true.
     pub show_errors: bool,
+    /// Show command echoes while this tab is active.
+    pub show_commands: bool,
     /// Approximate scrollback capacity for this tab, in lines. `None` keeps
     /// the same depth as the `main` scrollback (~32k lines). A smaller value
     /// bounds the tab's peak memory — e.g. `Some(2000)` caps a busy tab to
@@ -38,6 +40,7 @@ impl Default for TabOpts {
             shortcut: None,
             gag_main: false,
             show_errors: true,
+            show_commands: false,
             history_lines: None,
         }
     }
@@ -54,6 +57,8 @@ pub enum TabError {
     Missing(String),
     /// Reserved tab name (`main`) cannot be created or removed by scripts.
     Reserved(String),
+    /// Command echoes are always enabled in main.
+    MainRequiresCommandEcho,
     /// A regex pattern provided by the script failed to compile.
     BadRegex { name: String, err: String },
 }
@@ -64,6 +69,9 @@ impl fmt::Display for TabError {
             TabError::AlreadyExists(name) => write!(f, "tab already exists: {name}"),
             TabError::Missing(name) => write!(f, "no such tab: {name}"),
             TabError::Reserved(name) => write!(f, "tab name is reserved: {name}"),
+            TabError::MainRequiresCommandEcho => {
+                write!(f, "command echoes cannot be disabled in main")
+            }
             TabError::BadRegex { name, err } => {
                 write!(f, "bad regex for tab `{name}`: {err}")
             }
@@ -86,6 +94,7 @@ pub struct TabInfo {
     pub unread: u32,
     pub active: bool,
     pub show_errors: bool,
+    pub show_commands: bool,
 }
 
 /// A single named tab.
@@ -104,6 +113,7 @@ pub struct Tab {
     pub shortcut: Option<String>,
     pub gag_main: bool,
     pub show_errors: bool,
+    pub show_commands: bool,
     pub filters: Vec<Regex>,
     /// Regex patterns that, when matched, veto routing into this tab even
     /// if a `filters` pattern also matches. Used to carve narrow holes in
@@ -132,6 +142,7 @@ impl Tab {
             shortcut: opts.shortcut,
             gag_main: opts.gag_main,
             show_errors: opts.show_errors,
+            show_commands: opts.show_commands,
             filters: Vec::new(),
             excludes: Vec::new(),
             history: Some(History::for_tab(drain_length)),
@@ -148,6 +159,7 @@ impl Tab {
                 shortcut: None,
                 gag_main: false,
                 show_errors: true,
+                show_commands: true,
                 history_lines: None,
             },
         )
@@ -205,6 +217,7 @@ mod tests {
                 shortcut: Some("F2".into()),
                 gag_main: true,
                 show_errors: true,
+                show_commands: false,
                 history_lines: None,
             },
         );

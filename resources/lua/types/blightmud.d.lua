@@ -329,6 +329,7 @@ function BlightLib.builtin_top_rows() end
 ---@field shortcut? string  Keyboard-shortcut hint shown in the indicator (e.g. "F2"). Display-only.
 ---@field gag_main? boolean  When true, matching lines appear only in this tab, not in main.
 ---@field show_errors? boolean  Show errors in this tab; defaults to true.
+---@field show_commands? boolean  Show command echoes while this tab is active; defaults to false.
 ---@field history_lines? integer  Approximate scrollback capacity. Omit for the main depth (~32k).
 
 ---@class TabInfo
@@ -338,6 +339,7 @@ function BlightLib.builtin_top_rows() end
 ---@field unread integer
 ---@field active boolean
 ---@field show_errors boolean
+---@field show_commands boolean
 
 ---
 ---Create a new named tab. `name` cannot be `"main"` (reserved).
@@ -381,6 +383,12 @@ function BlightLib.set_tab_label(name, label) end
 ---@param name string
 ---@param show_errors boolean
 function BlightLib.set_tab_show_errors(name, show_errors) end
+
+---
+---Set whether a secondary tab shows command echoes while active.
+---@param name string
+---@param show_commands boolean
+function BlightLib.set_tab_show_commands(name, show_commands) end
 
 ---
 ---Set or clear a tab's display-only shortcut hint. Pass nil to clear.

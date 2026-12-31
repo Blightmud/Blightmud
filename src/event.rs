@@ -1104,7 +1104,11 @@ mod event_test {
 
         assert_inactive_main_history(
             &session,
-            &["> typed command", "> script command", "> typed after opt-out"],
+            &[
+                "> typed command",
+                "> script command",
+                "> typed after opt-out",
+            ],
         );
         let mut tabs = session.tab_set.lock().unwrap();
         tabs.complete_switch(crate::ui::History::for_tab(1))
